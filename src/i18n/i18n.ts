@@ -1,0 +1,84 @@
+import {misuse, signal} from "../core/signals.ts";
+
+/** The language of the user interface, as `sv_FI`. Texts read through a lexicon follow it. */
+export const language = signal((globalThis.navigator?.languages?.[0] ?? "en_US").replace("-", "_"));
+
+/** The language in the form `Intl` wants it: `sv-FI`. */
+export const locale = (): string => language.value.replace("_", "-");
+
+interface Phrases {
+    [key: string]: string | Phrases;
+}
+
+/** The keys of the phrases in a lexicon, with a dot between the levels: `"editorCard.submit"`. */
+export type PhraseKey<T> = {
+    [K in keyof T & string]: T[K] extends string ? K : `${K}.${PhraseKey<T[K]>}`
+}[keyof T & string];
+
+type Values = Record<string, unknown>;
+
+type Reader = (holder: Values, key: string) => unknown;
+let read: Reader = (holder, key) => holder[key];
+
+/** Replaces how a phrase reads `${holder.key}`, for a program whose objects have their texts in several languages. */
+export function readPhraseValuesWith(reader: Reader): void {
+    read = reader;
+}
+
+const lookup = (path: string, values: unknown, reader: Reader = (holder, key) => holder[key]): unknown =>
+    path.split(".").reduce<unknown>((value, key) => value === null || value === undefined ? undefined : reader(value as Values, key), values);
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+const PIPES: Record<string, (value: unknown, values: Values) => string> = {
+    toLowerCase: value => String(value as string).toLowerCase(),
+    numberFormat: (value, values) =>
+        new Intl.NumberFormat(locale(), values.numberFormatOptions as Intl.NumberFormatOptions | undefined).format(value as number),
+    dateFormat: (value, values) => new Intl.DateTimeFormat(locale(), {
+        ...(values.dateFormatOptions as Intl.DateTimeFormatOptions | undefined ?? {
+            year: "numeric",
+            month: "long",
+            day: "numeric"
+        }),
+        // A day without a time is read as midnight in UTC, which is the day before in a time zone west of it
+        ...(typeof value === "string" && DAY.test(value) ? {timeZone: "UTC"} : {}),
+    }).format(new Date(value as string | Date)),
+};
+
+/** The entry for the current language: the exact one, else one of the same language, else English. */
+export function inLanguage<T>(lexicons: Record<string, T>): T {
+    const wanted = language.value;
+    const sameLanguage = Object.keys(lexicons).find(code => code.slice(0, 2) === wanted.slice(0, 2));
+    return (lexicons[wanted] ?? lexicons[sameLanguage ?? "en_US"] ?? Object.values(lexicons)[0])!;
+}
+
+/**
+ * The English phrase where the current language has none. The types let a key through only when every language has
+ * it, so this is a key that got past them, and it is misuse.
+ */
+function inEnglish(key: string, lexicons: Record<string, Phrases>): unknown {
+    misuse(new Error(`The phrase ${key} is missing in ${language.peek()}, so it is shown in English. Every language `
+        + "of a lexicon has the same phrases."));
+    return lookup(key, lexicons.en_US);
+}
+
+/**
+ * The texts of one part of the program in every language. Returns the function that gives a phrase in the current
+ * language, filling in `${name}` from `values`; `${count|numberFormat}` and `${day|dateFormat}` format the value on the way, as
+ * `values.numberFormatOptions` and `values.dateFormatOptions` say when they are given.
+ *
+ * Only a phrase that every language has is a key. One that is asked for all the same is shown in English.
+ */
+export function lexicon<T extends Phrases>(lexicons: Record<string, T>): (key: PhraseKey<T>, values?: Values) => string {
+    return (key, values = {}) => {
+        const phrase = lookup(key, inLanguage(lexicons)) ?? inEnglish(key, lexicons);
+        if (typeof phrase !== "string") {
+            return key.slice(key.lastIndexOf(".") + 1);
+        }
+        return phrase.replace(/\${([^}]*)}/g, (_, expression: string) => {
+            const [path, ...pipes] = expression.split("|");
+            const value = pipes.reduce<unknown>((piped, pipe) => PIPES[pipe]!(piped, values), lookup(path!, values, read) ?? "");
+            return String(value as string | number);
+        });
+    };
+}

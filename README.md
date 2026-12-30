@@ -1,0 +1,321 @@
+# JuiS
+
+A small, typed toolkit for web applications that are driven by their data model: signals, components, a router, a
+REST data layer, and one place where each model says how it is shown. No virtual DOM, no compiler, no runtime
+dependencies.
+
+JuiS is written to make mistakes hard. What can be checked by the compiler is; what only shows while the program
+runs throws with a message that says what to write instead; and one kind of mistake, a view that shows a stale
+value, is also found by a static check without opening the view.
+
+> **Status: 2.0 alpha.** The interface is settled (see [DESIGN-STATUS.md](DESIGN-STATUS.md)) but not released, and
+> the package is not on npm yet. This is a rewrite that replaces `juis-commons`, `juis-router` and
+> `juis-components`.
+
+## Install
+
+Until the first release, install from the repository, pinned to a commit:
+
+```sh
+npm install github:catatafishen/juis#<commit>
+```
+
+The package ships built JavaScript with type declarations and source maps. There are five entry points and nothing
+else can be imported:
+
+| Entry point    | What it has                                                                    |
+|----------------|--------------------------------------------------------------------------------|
+| `juis/core`    | Signals (`signal`, `computed`, `effect`, `batch`), typed events, `Action`      |
+| `juis/ui`      | `Component`, `h`, `each`, `keyed`, and the router                              |
+| `juis/data`    | `Model`, entities, `Ref`, filters, `Query`, and the requests to the server     |
+| `juis/present` | How models and fields are shown and edited: labels, cells, editors, form rules |
+| `juis/i18n`    | The language of the user interface and its texts                               |
+
+Use `"moduleResolution": "bundler"` (or `node16`/`nodenext`) in `tsconfig.json`, so that TypeScript reads the
+`exports` of the package.
+
+## The mental model
+
+**A signal holds a value that can change.** It is read through `.value`. Whatever reads it inside an effect, a
+computed value or a function that is handed to an element runs again when it changes. There is nothing to declare
+or subscribe to.
+
+**A component is a plain class that owns one DOM element.** `h` makes one. A child or an attribute that is a
+function follows what it reads; one that is a plain value is set once.
+
+```ts
+import {computed, signal} from "juis/core";
+import {Component, h} from "juis/ui";
+
+const count = signal(0);
+const doubled = computed(() => count.value * 2);
+
+const counter = h("div",
+    h("button", {type: "button", onclick: () => count.update(value => value + 1)}, "Add one"),
+    h("p", () => `${count.value} doubled is ${doubled.value}`));
+
+Component.mount(counter, document.body);
+```
+
+**A view is built once and then kept.** The router creates the view of an address the first time it is shown and
+keeps it, so going back finds it as it was left, with its open forms and unsaved input. A view is never rebuilt
+because something changed; the parts of it that follow a value update themselves.
+
+### The read rule
+
+Because a view is built once, a value that can change must not be read while the view is built, where nothing
+would run again:
+
+```ts
+h("h1", bill.number)                  // misuse: the heading would go on showing the old number
+h("h1", () => bill.number)            // followed: the heading changes with the number
+h("h1", once(() => bill.number))      // on purpose: the number as it is now
+```
+
+The first line throws, with a message that names the value and shows the two ways to write it. The rule holds in
+the view of a route and in everything it builds later, such as the component of an item that comes into a list. It
+does not hold in an event handler or after an `await`, which are not part of the build.
+
+- `once(() => …)` reads values as they are now, in a build. It gives values, never a view: make the view outside
+  of it, from what was read.
+- `untracked(() => …)` does something inside an effect without following what it reads.
+- `component.effect(…)` is the effect of a view: it waits while the view is not shown and ends with it. A free
+  `effect(…)` lives as long as the program and is refused while a view is built.
+- Structure that depends on a value takes `keyed`, and a list takes `each`:
+
+```ts
+keyed(() => bill.paid, paid => paid ? h("p", "Paid") : payButton(bill))
+each(() => query.rows.value, bill => billRow(bill))
+```
+
+### Misuse
+
+Everything that is written against a rule that only shows at run time goes through one switch. By default it
+throws, which is what development and tests want. An application may log instead where its users are:
+
+```ts
+import {onMisuse} from "juis/core";
+
+onMisuse(problem => console.error(problem));
+```
+
+Under it: a value read while a view is built, `once` that gives a view, a free `effect` in a build, `reload()` on
+a query that nothing fetches, a model that is shown without being presented, a field shown without a label, and a
+phrase that the current language lacks.
+
+### The read check
+
+`juis-check-reads` finds the reads that break the read rule by reading the program instead of running it, so for
+every page, form and tab at once, opened or not. It needs TypeScript 7 and takes the `tsconfig.json` of the
+application:
+
+```sh
+npx juis-check-reads tsconfig.json
+```
+
+It prints each read with the calls that lead from a view to it, and exits with 1 when there are any. It is not a
+proof: a function that is reached through an interface is not followed, functions that are kept in the same option
+or hook are judged together, and what it lets through is still caught when the view is built. Run it next to the
+type check.
+
+## Data
+
+A model is declared from the type of its entity. Every field of the type has to be declared, with the kind that
+its type asks for, and nothing else can be; a field that is missing, unknown or of the wrong kind does not compile.
+
+```ts
+import {api, asc, type Entity, eq, every, ge, Model, Query, type Ref} from "juis/data";
+
+interface Contact extends Entity {
+    name: string | null;
+}
+
+interface Bill extends Entity {
+    number: number | null;
+    date: Date | null;
+    paid: boolean;
+    contact: Ref<Contact> | null;
+}
+
+const Contact = new Model<Contact>("Contact", "contacts", {name: "string"});
+const Bill = new Model<Bill>("Bill", "bills", {
+    number: "number",
+    date: "date",
+    paid: "boolean",
+    contact: {to: "Contact"},
+});
+```
+
+In an application of any size, generate these declarations from the entities of the server.
+
+- **One object per entity.** Whatever the server sends about bill 7 lands in the same object, so every view of it
+  shows the same values. The fields of an entity are signals underneath: reading `bill.number` in a function child
+  follows it.
+- **One object per field.** `Bill.fields.date` is what filters, orders, columns and forms are given. A name that
+  is written in the code is checked by the compiler (`Bill.fieldAt("contact.name")`, `Bill.fieldsAt("number",
+  "date")`); a name that comes from configuration goes to `findField`/`findFields`, which leave out what the model
+  does not have.
+- **`Ref<T>`** is a reference that may not be loaded. `ref.loaded` gives the entity or `undefined`, has it fetched,
+  and runs the reader again when it arrives. References that are asked for together are fetched together.
+- **Changes are local until saved.** Assigning to a field changes the entity for every view at once;
+  `entity.save()` sends what changed, `entity.save({only: [Bill.fields.paid]})` sends only those fields, and
+  `entity.revert()` drops what is not saved.
+
+A `Query` is a list that follows its options. It fetches again when the options change and when an entity of the
+model is created or deleted. It takes its owner, in whose effect it fetches: it fetches while the owner is shown
+and ends with it.
+
+```ts
+function unpaidBills(since: Date): Component {
+    const list = h("ul");
+    const query = new Query(Bill, () => ({
+        filter: every(eq(Bill.fields.paid, false), ge(Bill.fields.date, since)),
+        orderBy: [asc(Bill.fields.date)],
+        maxRows: 50,
+    }), list);
+    list.add(each(() => query.rows.value, bill =>
+        h("li", () => `${bill.number}: ${bill.contact?.loaded?.name ?? "…"}`)));
+    return list;
+}
+```
+
+`Action` is for what the user starts and that may take a while or fail: it has `busy` and `problem` as signals,
+and a second click while it runs is not a second order.
+
+```ts
+const pay = new Action(async (bill: Bill) => {
+    bill.paid = true;
+    await bill.save({only: [Bill.fields.paid]});
+});
+
+h("button", {type: "button", disabled: () => pay.busy.value, onclick: () => pay.run(bill)}, "Mark as paid")
+```
+
+### What the server has to speak
+
+The data layer speaks one REST dialect, under `/api`. In outline:
+
+| Request                     | Meaning                                                                              |
+|-----------------------------|--------------------------------------------------------------------------------------|
+| `GET <path>`                | A list. Answer: `{data: [...], metadata: {totalCount, aggregations}}`                |
+| `GET <path>/<id>`           | One entity. Answer: `{data: {...}}`                                                  |
+| `POST <path>`               | Creates an entity from the fields in the body                                        |
+| `PATCH <path>/<id>`         | Changes the fields in the body, and no others                                        |
+| `DELETE <path>/<id>`        | Deletes an entity                                                                    |
+| `POST <path>/<id>/<field>`  | Uploads the file of a field, as the multipart form field `file`                      |
+
+A list is narrowed by request headers: `Where` (the filter as JSON), `Order-By`, `First-Row`, `Max-Rows`,
+`Suggestion-Filter` (a text search) and `aggregations`. An error is answered as `{error: "what went wrong"}`.
+`api.headers` are sent with every request, for a token. A read is tried again after a network failure, a write is
+not.
+
+## Presentation
+
+A model stays free of anything visual. `present` is the one place where it says how it is shown, and tables and
+forms ask through functions such as `labelOf`, `cellOf`, `editorOf`, `mayEdit` and `invalidReason`, so the answer
+is given once and not by every screen.
+
+```ts
+import {cellOf, labelOf, present} from "juis/present";
+
+present(Contact, {texts: {en_US: {name: {label: "Name"}}}});
+present(Bill, {
+    texts: {
+        en_US: {number: {label: "Number"}, date: {label: "Date"}, paid: {label: "Paid"}, contact: {label: "Customer"}},
+    },
+    title: bill => `Bill ${bill.number}`,
+    editable: bill => !bill.paid,
+});
+
+const row = (bill: Bill) => h("tr", ...Bill.fieldsAt("number", "date", "contact").map(field =>
+    h("td", {title: () => labelOf(field)}, () => cellOf(field, bill))));
+```
+
+Before anything is shown, the application says once with `presentDefaults({cells, editors, reference, list})` how
+it shows a value of each kind and what edits it. JuiS brings no cells or editors of its own: they are the markup
+and the stylesheet of the application. A screen that shows a field differently from its model says so with
+`withView(field, {…})`.
+
+Every model that is shown has to be presented, also one with nothing to say (`present(Unit, {})`), and every field
+that is shown under a label needs one. Both are misuse otherwise, since a forgotten import would look almost right.
+
+## Texts
+
+```ts
+import {language, lexicon} from "juis/i18n";
+
+const t = lexicon({
+    en_US: {bills: {title: "Unpaid bills", count: "${count|numberFormat} bills"}},
+    sv_FI: {bills: {title: "Obetalda fakturor", count: "${count|numberFormat} fakturor"}},
+});
+
+h("h1", () => t("bills.title"))
+h("p", () => t("bills.count", {count: query.total.value}))
+language.value = "sv_FI";
+```
+
+Phrase keys are typed, and only a phrase that every language has is a key. A text follows the language like any
+other value, so it is read in a function. A language that is missing gives the same language of another country,
+then English.
+
+## Routing
+
+```ts
+import {Component, currentPath, h, lazyRoute, link, route, router, startRouting} from "juis/ui";
+
+startRouting();
+const app = h("main",
+    h("nav", link("/", "Home"), link("/bills", "Bills")),
+    router([
+        route("/", () => h("h1", "Home")),
+        route("/bills", () => unpaidBills(new Date(2026, 0, 1))),
+        route("/bills/:id", ({params}) => billPage(Number(params.id))),
+        lazyRoute("/settings/*", () => import("./settings.ts")),
+    ], () => currentPath.value, {
+        notFound: path => h("p", `Nothing at ${path}`),
+        loading: () => h("p", "Loading…"),
+        error: () => h("p", "The page could not be loaded"),
+    }));
+Component.mount(app, document.body);
+```
+
+A pattern is the whole of an address unless it ends in `/*`; the view of such a route gets `rest()`, for a router
+or tabs inside it. The parameters of a pattern are typed. The module of a `lazyRoute` exports its view as
+`default` and is fetched when the route is first shown.
+
+## Events
+
+Typed events travel up the tree of components. `emit` tells that something happened; `ask` wants an answer from
+the nearest ancestor that gives one, and fails when nobody does.
+
+```ts
+import {eventType} from "juis/core";
+
+const billOpened = eventType<Bill>("billOpened");
+
+page.on(billOpened, bill => showBill(bill));
+row.emit(billOpened, bill);
+```
+
+## For coding agents
+
+[skills/juis/SKILL.md](skills/juis/SKILL.md) is a skill with the rules and recipes for writing an application on
+JuiS. It ships with the package: copy or link `node_modules/juis/skills/juis` into the skills directory of your
+agent (for Claude Code, `.claude/skills/juis`).
+
+## Developing JuiS
+
+Node 24 or later, which runs the TypeScript sources as they are.
+
+```sh
+npm install      # also builds dist
+npm run check    # type check
+npm test         # the tests, on Node's test runner
+npm run build    # dist: .js, .d.ts and source maps
+```
+
+[DESIGN-STATUS.md](DESIGN-STATUS.md) tracks what of the interface is settled and why.
+
+## License
+
+[MIT](LICENSE)

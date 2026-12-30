@@ -1,0 +1,76 @@
+import {batch, isTracking, misuse, signal} from "../core/signals.ts";
+import type {Entity, ListOptions, Model, Page} from "./model.ts";
+
+/**
+ * A list of entities that follows its options. It fetches again when the options change and when an entity of the
+ * model is created or deleted, with aggregates also when one is changed, and an answer that a newer request has
+ * overtaken is dropped. It is an effect that fetches again: the one of the owner, or one of the caller around
+ * {@link fetch} for a query made with {@link fetchedByCaller}.
+ */
+export class Query<T extends Entity> {
+    readonly rows = signal<readonly T[]>([]);
+    readonly total = signal(0);
+    readonly aggregates = signal<Page<T>["aggregates"]>(new Map());
+    readonly loading = signal(false);
+    readonly error = signal<unknown>(undefined);
+    readonly #model: Model<T>;
+    readonly #options: () => ListOptions<T> | undefined;
+    readonly #reloads = signal(0);
+    #lastRequest = 0;
+    #isFollowed = false;
+
+    /**
+     * `options` returns undefined while the list cannot be fetched yet. The query runs in an effect of the `owner`,
+     * as the component that shows the list: it fetches while the owner is shown and ends with it.
+     */
+    constructor(model: Model<T>, options: () => ListOptions<T> | undefined, owner: { effect(body: () => void): unknown }) {
+        this.#model = model;
+        this.#options = options;
+        owner.effect(() => this.fetch());
+    }
+
+    /**
+     * A query that fetches nothing by itself: the caller calls {@link fetch}, in an effect when the list is to
+     * follow its options, as where the effect has to come after others of the caller.
+     */
+    static fetchedByCaller<T extends Entity>(model: Model<T>, options: () => ListOptions<T> | undefined): Query<T> {
+        return new Query(model, options, {effect: () => undefined});
+    }
+
+    /** Asks the server for the list now. An effect that calls it runs again when the list has to be fetched again. */
+    fetch(): void {
+        this.#isFollowed ||= isTracking();
+        const options = this.#options();
+        this.#model.revision.track();
+        this.#reloads.track();
+        if (!options) {
+            return;
+        }
+        if (options.aggregates?.length) {
+            // A sum is another one after a change to an entity too, which leaves the rows of a list as they are
+            this.#model.writes.track();
+        }
+        const request = ++this.#lastRequest;
+        const isLatest = () => request === this.#lastRequest;
+        this.loading.value = true;
+        this.#model.list(options).then(page => isLatest() && batch(() => {
+            this.rows.value = page.rows;
+            this.total.value = page.total;
+            this.aggregates.value = page.aggregates;
+            this.error.value = undefined;
+            this.loading.value = false;
+        }), error => isLatest() && batch(() => {
+            this.error.value = error;
+            this.loading.value = false;
+        }));
+    }
+
+    /** Has the effect that fetches the list fetch it again. */
+    reload(): void {
+        if (!this.#isFollowed) {
+            misuse(new Error(`reload() was called on a query of ${this.#model.name} that no effect fetches, so nothing `
+                + "would be fetched. Give the query an owner, or call fetch() from an effect."));
+        }
+        this.#reloads.update(count => count + 1);
+    }
+}

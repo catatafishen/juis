@@ -1,0 +1,63 @@
+{
+  "name": "juis",
+  "version": "2.0.0-alpha.0",
+  "description": "A small typed toolkit for model-driven web applications: signals, components, routing and a REST data layer",
+  "license": "MIT",
+  "repository": "github:catatafishen/juis",
+  "type": "module",
+  "private": true,
+  "files": [
+    "dist",
+    "src",
+    "skills"
+  ],
+  "exports": {
+    "./core": {
+      "juis-source": "./src/core.ts",
+      "types": "./dist/src/core.d.ts",
+      "default": "./dist/src/core.js"
+    },
+    "./ui": {
+      "juis-source": "./src/ui.ts",
+      "types": "./dist/src/ui.d.ts",
+      "default": "./dist/src/ui.js"
+    },
+    "./data": {
+      "juis-source": "./src/data.ts",
+      "types": "./dist/src/data.d.ts",
+      "default": "./dist/src/data.js"
+    },
+    "./present": {
+      "juis-source": "./src/present.ts",
+      "types": "./dist/src/present.d.ts",
+      "default": "./dist/src/present.js"
+    },
+    "./i18n": {
+      "juis-source": "./src/i18n.ts",
+      "types": "./dist/src/i18n.d.ts",
+      "default": "./dist/src/i18n.js"
+    }
+  },
+  "bin": {
+    "juis-check-reads": "./dist/tools/checkReads.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "check": "tsc -p tsconfig.json",
+    "test": "node --test \"test/*.test.ts\"",
+    "prepare": "npm run build"
+  },
+  "peerDependencies": {
+    "typescript": ">=7"
+  },
+  "peerDependenciesMeta": {
+    "typescript": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "22.10.2",
+    "happy-dom": "21.0.4",
+    "typescript": "7.1.2"
+  }
+}

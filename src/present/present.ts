@@ -1,0 +1,408 @@
+import {misuse, type Reactive, read, type Signal, signal} from "../core/signals.ts";
+import type {Entity, Field, FieldKind, FieldWrapper, Model, Ref} from "../data/model.ts";
+import {inLanguage} from "../i18n/i18n.ts";
+import type {Component} from "../ui/component.ts";
+
+export type Shown = string | Component;
+
+/**
+ * A field as one screen shows it, where that differs from how the model presents the field: made by {@link withView}.
+ * It is not a field, so a filter or an order does not take it and nothing mistakes it for the field it is of. There is
+ * one object for a field, which is `field` here.
+ */
+export class Viewed<T = unknown, V = unknown> implements FieldWrapper<T> {
+    readonly field: Field<T, V>;
+    /** What is different on this screen. That it fits the field is checked where this is made. */
+    readonly view: FieldView<never, never>;
+
+    constructor(field: Field<T, V>, view: FieldView<never, never>) {
+        this.field = field;
+        this.view = view;
+    }
+}
+
+/** What a form or a table shows: a field as its model presents it, or as the screen says. */
+export type AnyField<T = unknown, V = unknown> = Field<T, V> | Viewed<T, V>;
+
+/** The field itself, for reading and changing its value and for comparing it with another. */
+export const fieldIn = <T, V>(shown: AnyField<T, V>): Field<T, V> => shown instanceof Viewed ? shown.field : shown;
+
+/**
+ * Makes what changes a field of an entity in a form: it reads with `fieldIn(shown).get(entity)` and writes with
+ * `set`. It is handed the field as the form shows it, which is what it asks {@link fieldViewOf} about.
+ */
+export type FieldEditor<T = Entity, V = unknown> = (shown: AnyField<T, V>, entity: T) => Component;
+
+/** An editor from what makes it of the field itself, which is handed the field as the form shows it as well. */
+export const fieldEditor = <T = Entity, V = unknown>(
+    make: (field: Field<T, V>, entity: T, shown: AnyField<T, V>) => Component): FieldEditor<T, V> =>
+    (shown, entity) => make(fieldIn(shown), entity, shown);
+
+/**
+ * How one field is shown. Anything left out falls back to what the application shows fields of its kind with.
+ *
+ * An application with more to say about a field adds it here and reads it in its own cells and editors:
+ * `declare module "juis/present" { interface FieldView<T, V> { unit?: string } }`.
+ */
+export interface FieldView<T, V> {
+    /** Used when the texts of the model have no label for the field in the current language. */
+    label?: Reactive<string>;
+    /** As the label, for the text that explains the field in a form. */
+    help?: string | (() => string | undefined);
+    /** A form is not saved while the field is empty. */
+    required?: boolean;
+    /** What is wrong with a value, as the end of a sentence that starts with the label. An empty value is not asked about. */
+    problem?: (value: NonNullable<V>) => string | undefined;
+    /** A form shows the value without a way to change it. */
+    readOnly?: boolean;
+    cell?: (value: V, entity: T) => Shown;
+    /**
+     * The field that the server sorts by for a column of this one, when that is not the field itself. It is a field
+     * of the same model, which is checked when the model is presented: typed as such, a view could not be shared.
+     */
+    orderBy?: Field;
+    editor?: FieldEditor<T, V>;
+    /**
+     * The names of the other fields of the model that the editor changes, as the address that a chosen name brings
+     * along. A form of this field then saves and reverts them with it, whether it has them or not: see
+     * {@link Field.fills}. It is said where the model is presented, as it is about the field on every screen.
+     */
+    fills?: readonly string[];
+}
+
+/** The texts of a model's fields by language, as `{name: {label: "Namn", help: "…"}}`. See {@link labelOf}. */
+type FieldTexts = Record<string, Record<string, unknown>>;
+
+/** How a model is shown. An application adds to it as to {@link FieldView}. */
+export interface ModelView<T> {
+    texts?: FieldTexts;
+    fields?: { [K in keyof T]?: FieldView<T, T[K]> };
+    /** As `fields`, for the fields that the model derives. */
+    derived?: Record<string, FieldView<T, unknown>>;
+    /** What an entity is called in a sentence. Its `name` when this is left out. */
+    title?: (entity: T) => string;
+    /** What stands for an entity where another one refers to it. Its title when this is left out. */
+    cell?: (entity: T) => Shown;
+    /** The field that a list sorted by a reference to this model is ordered by. The `name` when the model has one. */
+    orderBy?: Field<T>;
+    /**
+     * Whether the user may change an entity, delete it, or change one field of an entity that they may change. Each
+     * is allowed when left out. Forms and tables ask through {@link mayEdit}, {@link mayDelete} and
+     * {@link mayEditField}, so the answer is given once here and not by every screen that shows the model.
+     */
+    editable?: (entity: T) => boolean;
+    deletable?: (entity: T) => boolean;
+    fieldEditable?: (entity: T, field: Field<T>) => boolean;
+}
+
+/** How an application shows what the views of its models say nothing about. */
+export interface Defaults {
+    /**
+     * What a table shows for a value of each kind, of the field in the entity. They are not asked about a value that
+     * is missing.
+     */
+    cells: Record<FieldKind, (value: never, shown: AnyField, entity: Entity) => Shown>;
+    /**
+     * Marks the cell of a value that is not saved yet, wherever it is shown. `before` makes the cell of the value
+     * that is saved, for showing the two together, or nothing where there is none: see {@link savedCell}. Without
+     * the mark, such a value is shown as any other.
+     */
+    unsaved?: (cell: Shown, before: () => Shown | undefined, shown: AnyField, entity: Entity) => Shown;
+    /** What changes a field of each kind in a form. */
+    editors: Record<Field["kind"], FieldEditor<Entity, never>>;
+    /** What stands for a loaded entity that something refers to. {@link entityCell} is how its model shows it. */
+    reference: (model: Model, entity: Entity) => Shown;
+    /** The cells of the entities that a field refers to, as one cell. */
+    list: (cells: readonly Shown[]) => Shown;
+    /** What the user is told when a field with the label must have a value and has none. In English by default. */
+    required?: (label: string) => string;
+}
+
+let defaults: Defaults | undefined;
+
+/** Says how the application shows fields and references. Nothing can be shown before this. */
+export function presentDefaults(given: Defaults): void {
+    defaults = given;
+}
+
+function given(): Defaults {
+    if (!defaults) {
+        throw new Error("Nothing can be shown before presentDefaults() has said how the application shows fields");
+    }
+    return defaults;
+}
+
+// The views of all fields are kept together, so they have the types of their fields only where they go in and come out
+const fieldViews = new WeakMap<Field, { view: unknown; texts: FieldTexts | undefined }>();
+const modelViews = new WeakMap<Model, unknown>();
+const reported = new WeakSet<Model>();
+
+/**
+ * Says how a model and its fields are shown. The model itself stays free of anything visual. Every model that is
+ * shown has to be presented, also one with nothing to say: `present(Unit, {})`.
+ */
+export function present<T extends Entity>(model: Model<T>, view: ModelView<T>): void {
+    if (modelViews.has(model)) {
+        throw new Error(`${model.name} is presented twice, and only one of the two could be how it is shown`);
+    }
+    modelViews.set(model, view);
+    const views: Record<string, FieldView<T, never> | undefined> = {...view.fields, ...view.derived};
+    const derived = Object.keys(view.derived ?? {}).map(name => {
+        const field = model.findField(name);
+        if (!field) {
+            throw new Error(`${model.name} is presented with a field ${name} that it does not derive`);
+        }
+        return field;
+    });
+    for (const field of [...model.fieldList, ...derived]) {
+        const fieldView = views[field.name] ?? {};
+        if (fieldView.orderBy && fieldView.orderBy.model !== model) {
+            throw new Error(`${model.name}.${field.name} is ordered by a field of ${fieldView.orderBy.model.name}`);
+        }
+        fieldViews.set(field, {view: fieldView, texts: view.texts});
+        field.fills(...model.findFields(fieldView.fills ?? []));
+    }
+}
+
+/**
+ * A model that is shown without having been presented would look almost right: default cells, names for labels. That
+ * is what happens when the module that presents it was never imported, so it is misuse, told once for a model.
+ */
+function unpresented(model: Model): void {
+    if (!reported.has(model)) {
+        misuse(new Error(`${model.name} is shown but was never presented. Import the module that presents it, or say `
+            + `that it has no view of its own: present(${model.name}, {})`));
+        // Reached where misuse is logged rather than thrown, and once is enough to log it
+        reported.add(model);
+    }
+}
+
+/** A field at a path through references is shown as the field at the end of the path, unless it has a view itself. */
+const shownAs = (field: Field): Field => fieldViews.has(field) ? field : field.through?.field ?? field;
+
+function entryOf(field: Field) {
+    const shown = shownAs(field);
+    const entry = fieldViews.get(shown);
+    if (!entry && !modelViews.has(shown.model)) {
+        unpresented(shown.model);
+    }
+    return entry;
+}
+
+const textsOf = (field: Field) => {
+    const texts = entryOf(field)?.texts;
+    return texts && inLanguage(texts)[shownAs(field).name] as
+        { label?: string; genitiveLabel?: string; help?: string } | undefined;
+};
+
+/**
+ * How the field is shown. Of a field at a path through references this is the view of the field at the end, so what
+ * the view is given as the entity is the one that has that field: see `through.holder` of the field. What a screen
+ * says about the field goes before what the model says, and is looked up now: the model may be presented later
+ * than the screen is written.
+ */
+export const fieldViewOf = <V>(shown: AnyField<unknown, V>): FieldView<Entity, V> => {
+    const presented = entryOf(fieldIn(shown))?.view ?? {};
+    return (shown instanceof Viewed ? {...presented, ...shown.view} : presented) as FieldView<Entity, V>;
+};
+
+export function modelViewOf<T extends Entity>(model: Model<T>): ModelView<T> {
+    if (!modelViews.has(model)) {
+        unpresented(model);
+    }
+    return (modelViews.get(model) ?? {}) as ModelView<T>;
+}
+
+/** A label as it stands after another word. An abbreviation, which has a capital second letter, is left as it is. */
+const withinLabel = (label: string): string =>
+    /^.\p{Lu}/u.test(label) ? label : label.charAt(0).toLowerCase() + label.slice(1);
+
+/**
+ * What the field is called. A field at a path through references says whose it is, as two fields of a list can end in
+ * the same one: `currentTicket.customer` is "Current ticket customer". The texts of the reference can give it a
+ * `genitiveLabel` for that ("Ticket's").
+ */
+export function labelOf(shown: AnyField): string {
+    if (shown instanceof Viewed) {
+        return read(shown.view.label) ?? labelOf(shown.field);
+    }
+    const field = shown;
+    const steps = shownAs(field) === field ? undefined : field.through?.steps;
+    if (steps) {
+        const [reference, rest] = steps;
+        return `${textsOf(reference)?.genitiveLabel ?? labelOf(reference)} ${withinLabel(labelOf(rest))}`;
+    }
+    return ownLabelOf(field) ?? nameAsLabel(field);
+}
+
+const ownLabelOf = (field: Field): string | undefined => textsOf(field)?.label ?? read(fieldViewOf(field).label);
+
+/** Whether the field has a label to show, for offering only the fields that a user can tell apart. */
+export const isLabelled = (shown: AnyField): boolean =>
+    (shown instanceof Viewed && shown.view.label !== undefined) || ownLabelOf(fieldIn(shown)) !== undefined;
+
+const unlabelled = new WeakSet<Field>();
+
+function nameAsLabel(field: Field): string {
+    if (!unlabelled.has(field)) {
+        misuse(new Error(`${field.model.name}.${field.name} is shown under its name: it has no label in the texts of `
+            + "the model for the current language, and none in its view. Where a field may have none, as one that the "
+            + "settings name, isLabelled(field) says so before it is shown."));
+        // Reached where misuse is logged rather than thrown, and once is enough to log it
+        unlabelled.add(field);
+    }
+    return field.name;
+}
+
+export const helpOf = (shown: AnyField): string | undefined => shown instanceof Viewed && "help" in shown.view
+    ? read(shown.view.help)
+    : textsOf(fieldIn(shown))?.help ?? read(fieldViewOf(fieldIn(shown)).help);
+
+/**
+ * The field shown another way, for where a screen differs from how the model presents the field: a form or a table
+ * takes it in the place of the field. What the view leaves out is as the model says, or as the field was shown
+ * already when it is given with a view.
+ */
+export const withView = <T, V>(shown: AnyField<T, V>, view: FieldView<T, V>): Viewed<T, V> => new Viewed(fieldIn(shown),
+    (shown instanceof Viewed ? {...shown.view, ...view} : view) as FieldView<never, never>);
+
+/**
+ * Why the field cannot be saved as it is in the entity, as a sentence, or undefined when nothing is wrong with it.
+ * Of an entity that is saved already, only a field that was changed is looked at: what it was saved with is not the
+ * form's to refuse.
+ */
+export function problemOf<T extends Entity>(shown: AnyField<T>, entity: T): string | undefined {
+    const field = fieldIn(shown);
+    if (!entity.isNew && !field.isDirty(entity)) {
+        return undefined;
+    }
+    const value = field.get(entity);
+    const view = fieldViewOf(shown);
+    if (value === null || value === undefined || value === "") {
+        return view.required ? defaults?.required?.(labelOf(shown)) ?? `${labelOf(shown)} is a required field.` : undefined;
+    }
+    const problem = view.problem?.(value as NonNullable<unknown>);
+    return problem && `${labelOf(shown)} ${problem}`;
+}
+
+const refusals = new WeakMap<Entity, Signal<boolean>>();
+
+function refusalOf(entity: Entity): Signal<boolean> {
+    const refusal = refusals.get(entity) ?? signal(false);
+    refusals.set(entity, refusal);
+    return refusal;
+}
+
+/** Whether the last form that asked {@link invalidReason} about the entity was refused, for a form to show why. */
+export const wasRefused = (entity: Entity): boolean => refusalOf(entity).value;
+
+/**
+ * Why the fields of a form cannot be saved as they are in the entity: the problem of the first field that has one,
+ * or undefined when nothing stands in the way. The answer is remembered for {@link wasRefused}.
+ */
+export function invalidReason<T extends Entity>(fields: readonly AnyField<T>[], entity: T): string | undefined {
+    const reason = fields.map(field => problemOf(field, entity)).find(Boolean);
+    refusalOf(entity).value = !!reason;
+    return reason;
+}
+
+export function titleOf<T extends Entity>(model: Model<T>, entity: T): string {
+    const {title} = modelViewOf(model);
+    if (title) {
+        return title(entity);
+    }
+    const name = model.findField("name")?.get(entity);
+    return typeof name === "string" ? name : `#${entity.id}`;
+}
+
+/**
+ * Whether the user may change the entity, as its model says. An entity that is not saved yet is theirs to fill in.
+ * A rule that should not follow what a form is being filled with reads `field.savedValue(entity)`.
+ */
+export const mayEdit = <T extends Entity>(model: Model<T>, entity: T): boolean =>
+    entity.isNew || (modelViewOf(model).editable?.(entity) ?? true);
+
+export const mayDelete = <T extends Entity>(model: Model<T>, entity: T): boolean =>
+    modelViewOf(model).deletable?.(entity) ?? true;
+
+/** Whether the user may change the field of an entity that they may change. A field that cannot be set never is. */
+export function mayEditField<T extends Entity>(shown: AnyField<T>, entity: T): boolean {
+    const field = fieldIn(shown);
+    return field.isWritable && (modelViewOf(field.model as Model<T>).fieldEditable?.(entity, field) ?? true);
+}
+
+/** How the model of an entity shows it where something refers to it: the cell of its view, or else its title. */
+export function entityCell<T extends Entity>(model: Model<T>, entity: T): Shown {
+    const {cell} = modelViewOf(model);
+    return cell ? cell(entity) : titleOf(model, entity);
+}
+
+/** What stands for an entity that something refers to. Nothing until it is loaded, which reading it here starts. */
+export function referenceCell<T extends Entity>(model: Model<T>, reference: Ref<T> | null): Shown {
+    const entity = reference?.loaded;
+    return entity ? given().reference(model as Model, entity) : "";
+}
+
+/** The field that the server sorts by for a column that shows the field, or undefined when a list cannot be sorted by it. */
+export function orderFieldOf<T>(shown: AnyField<T>): Field<T> | undefined {
+    const field = fieldIn(shown);
+    const within = (prefix: string, inner: Field | undefined) =>
+        inner && field.model.findField(prefix + inner.name) as Field<T> | undefined;
+    const {orderBy: own} = fieldViewOf(shown);
+    if (own) {
+        // The view is that of the field at the end of the path, and so is what it says to sort by
+        return within(field.name.slice(0, field.name.length - (field.through?.field ?? field).name.length), own);
+    }
+    if (field.kind === "json" || field.many) {
+        return undefined;
+    }
+    if (field.kind !== "relation") {
+        return field;
+    }
+    const target = field.target;
+    return within(`${field.name}.`, modelViewOf(target).orderBy ?? target.findField("name"));
+}
+
+/**
+ * What a table shows for a field of an entity. A value that is not saved yet is shown as the application marks
+ * such values, see {@link Defaults.unsaved}.
+ */
+export function cellOf<T extends Entity>(shown: AnyField<T>, entity: T): Shown {
+    const cell = valueCell(shown, entity);
+    const {unsaved} = given();
+    return unsaved && !entity.isNew && fieldIn(shown).isDirty(entity)
+        ? unsaved(cell, () => savedCell(shown, entity), shown, entity) : cell;
+}
+
+/**
+ * The cell of the saved value of the field, or undefined where there is none to show: a value that is worked out has
+ * no saved value, and the rows that an entity owns are the same rows saved or not, so their cell is what they are now.
+ */
+export function savedCell<T extends Entity>(shown: AnyField<T>, entity: T): Shown | undefined {
+    const field = fieldIn(shown);
+    return field.isWorkedOut || (field.through?.field ?? field).owned
+        ? undefined : valueCell(shown, entity, field.savedValue(entity));
+}
+
+function valueCell<T extends Entity>(shown: AnyField<T>, entity: T, value = fieldIn(shown).get(entity)): Shown {
+    const field = fieldIn(shown);
+    const {cell: custom} = fieldViewOf(shown);
+    if (custom) {
+        const holder = field.through ? field.through.holder(entity) as Entity | undefined : entity;
+        return holder ? custom(value, holder) : "";
+    }
+    if (field.kind === "relation") {
+        return field.many
+            ? given().list((value as Entity[]).map(item => referenceCell(field.target, item)))
+            : referenceCell(field.target, value as Entity | null);
+    }
+    if (value === null || value === undefined) {
+        return "";
+    }
+    return given().cells[field.kind](value as never, shown, entity);
+}
+
+/** What changes a field of an entity, on its own. What is typed goes to the entity at once. */
+export const editorOf = <T extends Entity>(shown: AnyField<T>, entity: T): Component =>
+    // The kind of a field stands for the type of its values here, which the types of the editors cannot follow
+    ((fieldViewOf(shown).editor ?? given().editors[fieldIn(shown).kind]) as FieldEditor)(shown, entity);

@@ -1,0 +1,142 @@
+/**
+ * The examples of the README and of the skill for coding agents, so that the type check reads them. It is not run.
+ * An example that is changed there is changed here.
+ */
+import {Action, computed, eventType, onMisuse, once, signal} from "../../src/core.ts";
+import {
+    Component, currentPath, each, h, keyed, lazyRoute, link, route, type RouteContext, router, startRouting,
+} from "../../src/ui.ts";
+import {api, asc, type Entity, eq, every, ge, Model, Query, type Ref} from "../../src/data.ts";
+import {cellOf, labelOf, present} from "../../src/present.ts";
+import {language, lexicon} from "../../src/i18n.ts";
+
+const count = signal(0);
+const doubled = computed(() => count.value * 2);
+
+const counter = h("div",
+    h("button", {type: "button", onclick: () => count.update(value => value + 1)}, "Add one"),
+    h("p", () => `${count.value} doubled is ${doubled.value}`));
+
+Component.mount(counter, document.body);
+
+interface Contact extends Entity {
+    name: string | null;
+}
+
+interface Bill extends Entity {
+    number: number | null;
+    date: Date | null;
+    paid: boolean;
+    contact: Ref<Contact> | null;
+}
+
+const Contact = new Model<Contact>("Contact", "contacts", {name: "string"});
+const Bill = new Model<Bill>("Bill", "bills", {
+    number: "number",
+    date: "date",
+    paid: "boolean",
+    contact: {to: "Contact"},
+});
+
+api.headers.Authorization = "Bearer …";
+
+const t = lexicon({
+    en_US: {save: "Save", bills: {title: "Unpaid bills", count: "${count|numberFormat} bills"}},
+    sv_FI: {save: "Spara", bills: {title: "Obetalda fakturor", count: "${count|numberFormat} fakturor"}},
+});
+language.value = "sv_FI";
+export const heading = h("h1", () => t("bills.title"));
+
+function unpaidBills(since: Date): Component {
+    const list = h("ul");
+    const query = new Query(Bill, () => ({
+        filter: every(eq(Bill.fields.paid, false), ge(Bill.fields.date, since)),
+        orderBy: [asc(Bill.fields.date)],
+        maxRows: 50,
+    }), list);
+    list.add(each(() => query.rows.value, bill =>
+        h("li", () => `${bill.number}: ${bill.contact?.loaded?.name ?? "…"}`)));
+    list.add(h("p", () => t("bills.count", {count: query.total.value})));
+    return list;
+}
+
+const pay = new Action(async (bill: Bill) => {
+    bill.paid = true;
+    await bill.save({only: [Bill.fields.paid]});
+});
+const payButton = (bill: Bill) =>
+    h("button", {type: "button", disabled: () => pay.busy.value, onclick: () => pay.run(bill)}, "Mark as paid");
+
+present(Contact, {texts: {en_US: {name: {label: "Name"}}}});
+present(Bill, {
+    texts: {
+        en_US: {number: {label: "Number"}, date: {label: "Date"}, paid: {label: "Paid"}, contact: {label: "Customer"}},
+    },
+    title: bill => `Bill ${bill.number}`,
+    editable: bill => !bill.paid,
+});
+
+export const row = (bill: Bill) => h("tr", ...Bill.fieldsAt("number", "date", "contact").map(field =>
+    h("td", {title: () => labelOf(field)}, () => cellOf(field, bill))));
+
+const billOpened = eventType<Bill>("billOpened");
+
+function billView(bill: Bill): Component {
+    const numberNow = once(() => bill.number);
+    const view = h("section", {class: {"is-paid": () => bill.paid}},
+        h("h1", () => `Bill ${bill.number}, opened as ${numberNow}`),
+        h("p", () => bill.contact?.loaded?.name ?? ""),
+        keyed(() => bill.paid, paid => paid ? h("p", "Paid") : payButton(bill)));
+    view.emit(billOpened, bill);
+    view.onLeave(() => console.log("left"));
+    view.onDestroy(() => console.log("ended"));
+    return view;
+}
+
+function billPage({params}: RouteContext<"/bills/:id">): Component {
+    const bill = signal<Bill | undefined>(undefined);
+    const page = h("section", keyed(() => bill.value, loaded => loaded ? billView(loaded) : h("p", "Loading…")));
+    Bill.fetch(Number(params.id)).then(loaded => bill.value = loaded);
+    return page;
+}
+
+export function contacts(): Component {
+    const search = signal("");
+    const list = h("ul");
+    const query = new Query(Contact, () => ({
+        search: {text: search.value, fields: [Contact.fields.name]},
+        orderBy: [asc(Contact.fields.name)],
+    }), list);
+    list.add(each(() => query.rows.value, contact => h("li", () => contact.name)));
+    return list;
+}
+
+export function contactForm(contact: Contact): Component {
+    const fields = Contact.fieldsAt("name");
+    const save = new Action(() => contact.save({only: fields}));
+    return h("div",
+        h("input", {
+            value: () => contact.name ?? "",
+            oninput: event => contact.name = event.currentTarget.value || null,
+        }),
+        h("button", {type: "button", disabled: () => save.busy.value, onclick: () => save.run()}, () => t("save")),
+        h("p.help.is-danger", () => save.problem.value));
+}
+
+startRouting();
+const app = h("main",
+    h("nav", link("/", "Home"), link("/bills", "Bills")),
+    router([
+        route("/", () => h("h1", "Home")),
+        route("/bills", () => unpaidBills(new Date(2026, 0, 1))),
+        route("/bills/:id", billPage),
+        lazyRoute("/settings/*", () => import("./settings.ts")),
+    ], () => currentPath.value, {
+        notFound: path => h("p", `Nothing at ${path}`),
+        loading: () => h("p", "Loading…"),
+        error: () => h("p", "The page could not be loaded"),
+    }));
+Component.mount(app, document.body);
+app.on(billOpened, bill => console.log(bill));
+
+onMisuse(problem => console.error(problem));

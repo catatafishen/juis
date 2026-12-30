@@ -1,0 +1,122 @@
+---
+name: juis
+description: Rules and recipes for writing or changing application code on JuiS, the typed toolkit imported as juis/core, juis/ui, juis/data, juis/present and juis/i18n. Use it before writing a view, a model, a form or a route in such an application, and when JuiS throws about a value read while a view was built, once, effect, a query, an unpresented model, a missing label or a missing phrase.
+---
+
+# Writing an application on JuiS
+
+JuiS has no virtual DOM and no re-rendering. A view is a tree of components that is **built once and kept**. Only
+the places that were given a function update, when a value they read changes. Most mistakes come from writing as
+if the view were rendered again.
+
+The overview with a longer example of each part is the README of the package (`node_modules/juis/README.md`). The
+sources under `node_modules/juis/src` are documented and are the reference.
+
+## Rules
+
+1. **Import only from the five entry points**: `juis/core`, `juis/ui`, `juis/data`, `juis/present`, `juis/i18n`.
+2. **While a view is built, never read a value that can change outside a function that follows it.** Values that
+   can change: a signal's `.value`, a field of an entity (`bill.number`), `ref.loaded`, `query.rows.value`, a
+   phrase of a lexicon, a label (`labelOf`). Hand a function instead:
+   - text or children: `h("span", () => bill.number)`
+   - attributes, classes, styles: `{disabled: () => !bill.paid, class: {"is-active": () => tab.value === "a"}}`
+3. **`once(() => …)` means "as it is now, on purpose".** Use it where a stale value is what is meant: which entity
+   an address stands for, the layout that configuration decides, what a form starts with. Do not use it to silence
+   the error; ask first whether the place should follow the value.
+4. **`once` returns values, never a view.** Read the options in `once`, build the view outside:
+   `new Table(model, once(() => columnsOf(settings)))`.
+5. **Effects of a view are `component.effect(…)`**, never the free `effect(…)`. Inside an effect, `untracked(() =>
+   …)` does something without following what it reads.
+6. **Structure that depends on a value takes `keyed`; a list takes `each`.** The builder gets the key as its
+   argument and must not read the value again. A plain function child that builds components is rebuilt whenever
+   anything it read changes, including everything read while building them, so use it for text and for choosing
+   between components that already exist.
+7. **A `Query` takes its owner**, the component that shows the list: `new Query(Model, () => options, owner)`.
+   `Query.fetchedByCaller(…)` is only for a caller that calls `fetch()` in an effect of its own.
+8. **Field names written in code go through the compiler**: `Model.fields.name`, `Model.fieldAt("a.b")`,
+   `Model.fieldsAt("a", "b.c")`, and the type `FieldName<T>` for a parameter that takes names. Only names that
+   come from configuration go to `findField`/`findFields`.
+9. **Every model that is shown is presented once** with `present(Model, {…})`, in a module that the application
+   imports, and every field that is shown under a label has one in `texts` or in its view.
+10. **Every language of a lexicon has the same phrases.** Add a phrase to all of them.
+11. **Do not catch or suppress a misuse error.** It says what to write instead. `onMisuse` is set once by the
+    application and is not for a view to touch.
+
+## When JuiS throws
+
+| The message says                                 | What to do                                                                 |
+|--------------------------------------------------|----------------------------------------------------------------------------|
+| a value was read while a view was built          | Rule 2: make the place a function. Rule 3 only when stale is what is meant |
+| `once(...)` gave a view                          | Rule 4: build the view outside of `once`                                   |
+| `effect(...)` was called while a view was built  | Rule 5: `component.effect(…)`                                              |
+| `reload()` on a query that no effect fetches     | Rule 7: give the query its owner                                           |
+| a model is shown but was never presented         | Rule 9: import the module that presents it, or `present(Model, {})`        |
+| a field is shown under its name                  | Rule 9: give it a label; `isLabelled(field)` for fields from configuration |
+| a phrase is missing in a language                | Rule 10                                                                    |
+| a destroyed component cannot be added            | A function child destroyed what it made. Use `keyed`/`each` (rule 6)       |
+
+## Recipes
+
+A page that loads the entity of its address:
+
+```ts
+export default function billPage({params}: RouteContext<"/bills/:id">): Component {
+    const bill = signal<Bill | undefined>(undefined);
+    const page = h("section", keyed(() => bill.value, loaded => loaded ? billView(loaded) : h("p", "Loading…")));
+    Bill.fetch(Number(params.id)).then(loaded => bill.value = loaded);
+    return page;
+}
+```
+
+A list that follows a filter:
+
+```ts
+const search = signal("");
+const list = h("ul");
+const query = new Query(Contact, () => ({
+    search: {text: search.value, fields: [Contact.fields.name]},
+    orderBy: [asc(Contact.fields.name)],
+}), list);
+list.add(each(() => query.rows.value, contact => h("li", () => contact.name)));
+```
+
+A referenced entity that may not be loaded:
+
+```ts
+h("td", () => bill.contact?.loaded?.name ?? "")
+```
+
+A button that saves and shows what went wrong:
+
+```ts
+const save = new Action(() => bill.save({only: fields}));
+h("div",
+    h("button", {type: "button", disabled: () => save.busy.value, onclick: () => save.run()}, () => t("save")),
+    h("p.help.is-danger", () => save.problem.value));
+```
+
+An input bound to a field:
+
+```ts
+h("input", {
+    value: () => contact.name ?? "",
+    oninput: event => contact.name = event.currentTarget.value || null,
+})
+```
+
+Something that must stop when the view is left or ends:
+
+```ts
+component.onLeave(() => camera.stop());
+component.onDestroy(() => socket.close());
+```
+
+## Before finishing
+
+Run the type check, the tests, and the read check, which finds rule 2 in every view without opening it:
+
+```sh
+npx juis-check-reads tsconfig.json
+```
+
+A view that the check passes can still throw when it is opened, so open what was changed, or build it in a test.

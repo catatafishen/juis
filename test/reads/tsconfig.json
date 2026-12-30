@@ -1,0 +1,14 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "juis/core": ["../../src/core.ts"],
+      "juis/ui": ["../../src/ui.ts"],
+      "juis/data": ["../../src/data.ts"]
+    }
+  },
+  "include": [
+    "."
+  ],
+  "exclude": []
+}

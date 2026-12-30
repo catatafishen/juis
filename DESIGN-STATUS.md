@@ -1,0 +1,137 @@
+# JuiS 2: what is settled and what is open
+
+JuiS 2 was developed inside the repository of the first application that uses it. What that application builds on
+top, such as its table view and editor card, is not part of JuiS.
+
+This file tracks which parts of the interface are settled, and what has to be decided before the interface is
+released. A change to something under "Settled" needs a reason that came up in use. Update this file
+in the change that settles or reopens something.
+
+## Settled
+
+Documented as they are when the documentation is written.
+
+- **Signals**: `signal`, `computed`, `effect`, `batch`. A value is read through `.value`, and what reads it in an
+  effect, a computed value or a function child runs again when it changes.
+- **Components**: plain classes that own one DOM element, made with `h`. Function children and function props follow
+  what they read. `each` and `keyed` for lists and for parts that are made again.
+- **The read rule**: a view is built once. A value that can change is an error to read while a view is built, unless
+  where it is followed or in `once`. It throws in development and tests, and an application may log it instead where
+  its users are (`onMisuse`). `juis-check-reads` finds the same reads without opening a view.
+- **The build vocabulary**: an author has `once` in a build and `untracked` in an effect. `once` gives values and
+  refuses to give a view. A free `effect()` lives as long as the program and is an error while a view is built,
+  where `component.effect()` is meant.
+- **The public surface**: five entry points, `juis/core`, `juis/ui`, `juis/data`, `juis/present` and `juis/i18n`,
+  and nothing else can be imported. Reactive primitives are made by factories and their classes are types only;
+  `Component`, `Model`, `Query` and `Action` are classes. `isNull`/`notNull` ask whether a field has a value, and
+  `eq`/`ne` take no `null`. Filters are combined with `every`/`some`. Around a field with a view, `withView`,
+  `fieldIn`, `fieldViewOf` and the types `AnyField` and `Viewed` are public.
+- **Router**: a route is the whole of its address, unless its pattern ends in `/*`. The parameters of a pattern are
+  typed. A view that is left is kept and shown again, never destroyed for being old.
+- **Events and actions**: typed event tokens (`eventType`), `Action` for what runs on a click and may fail.
+- **Data**: a schema generated from the server's entities, one object per entity, one object per field, `Ref<T>` for
+  a reference that may not be loaded, save scoping (`save({only})`), filters as typed functions, `Query` as a list
+  that follows its options. A `Query` takes its owner, whose effect fetches it, or is made with
+  `Query.fetchedByCaller(...)`; `reload()` on one that no effect fetches is misuse. The wire protocol of the server is not changed for JuiS.
+- **Presentation**: `present(Model, …)` is the one place where a model says how it is shown.
+- **Texts**: `lexicon(...)` with typed phrase keys. Only a phrase that every language has is a key, which the types
+  see to. A language that is missing gives the same language of another country, then English.
+- **Misuse**: one switch, `onMisuse(report)`, for what is written against a rule that only shows while the program
+  runs. It throws unless the application asks for something else, as logging where the users are. Under it: a value
+  that can change read while a view is built, `once` that gives a view, a free `effect` in a build, `reload()` on a
+  query that nothing fetches, a model that is shown without being presented, a field that is shown without a label,
+  and a phrase that the current language lacks (shown in English then).
+- **Names of fields**: a name that is written in the code is checked by the compiler, in `Model.fields`, `fieldAt`
+  and `fieldsAt`, and the type `FieldName<T>` is for what takes such names. A name that comes from the settings goes
+  to `findField`/`findFields`, which leave out what the model does not have and tell `onUnknownField`. `isLabelled`
+  asks whether such a field can be shown under a label.
+- **A model and its entity**: `new Model<T>(name, path, fields)` takes the declaration of every field of `T` and of
+  nothing else, each of the kind that the type of the property asks for: a text as `"string"`, a `Date` as a date or
+  a timestamp, an entity as `{to}`, a list of entities as `{to, many: true}`, anything else as JSON.
+- **The read check**: `checkReads` reports each read with every call on one way from a build to it, and names every
+  build that reaches it.
+- **The package**: `npm run build` in the package emits `dist` with `.js`, `.d.ts` and source maps, and the package
+  ships `dist` and `src`. Each entry point gives the built file, and its source under the condition `juis-source`.
+  The read check is the command `juis-check-reads`: it adds that condition to the program of the application, so it
+  reads what JuiS does from the source while the application uses the built files, and it refuses to run where the
+  source is missing. TypeScript 7 is an optional peer dependency, for the check. One repository and one package take
+  the place of the three of the old JuiS (`juis-commons`, `juis-router`, `juis-components`). Installed from the
+  repository, the package builds itself (`prepare`).
+- **Documentation**: the README has the mental model, an example of each part and the commands. The skill for
+  coding agents (`skills/juis/SKILL.md`) has the rules and recipes, and ships with the package. The examples of
+  both are in `test/docs`, where the type check reads them.
+- **One application per page**: `api`, the language, `presentDefaults`, `onMisuse` and `onUnknownField` are one per
+  page.
+- **Tooling**: esbuild to bundle, TypeScript for the type check only, tests on Node's test runner, few dependencies.
+
+## Settled before the interface was documented
+
+Each of these would have been a breaking change after a release.
+
+1. **Proof of the read rule on the hard pages.** Done: every page of the first application is under the rule, and
+   nothing turns it off for a page any more. What it showed is under "Notes from use".
+2. **The build vocabulary.** Done, see "Settled".
+3. **The public surface.** Done, see "Settled".
+4. **Mistakes that pass in silence.** Done, see "Settled".
+5. **`Model` checks its fields against the type of its entity.** Done, see "Settled".
+6. **What assumed the repository of the application.** Done, see "Settled".
+7. **Limits of `checkReads`.** Done: the report is whole, and the limits below are accepted, to be said in the
+   documentation. Functions that are kept in the same option or hook are judged together, and an editor that is
+   looked up by the kind of its field through a record is not followed. An object that is asked for no type
+   (returned by the function of a `map` or a `once`, or in an array that is spread into another) is found by what it
+   can be given as, so it is judged with every object of that shape. What the check lets through, the rule still
+   catches when the view is built.
+
+## Next
+
+Additions and internal work that break nothing.
+
+- The first release to npm, under a name that is free there: `juis` is taken.
+- Optional generic components (table, form, entity page) as a separate entry point of the package.
+- A helper that builds every view of an application without a browser, for a test that takes seconds.
+- `data/model.ts` split along what it holds.
+
+## Notes from use
+
+What the conversion of the pages showed, for points 1 and 2.
+
+- **A page that is laid out by settings keeps one `once`, around the layout and not around the page.** The ticket
+  list, the board, the bill list and the production report read dozens of settings to decide their columns, tags and
+  buttons. Following each would mean that every option of the table takes a function, and a change would rebuild
+  what the user is working in. What works: a function that reads the settings and returns the layout, called in one
+  `once` with a comment, and the table or the page built outside of it from the result
+  (`new TableView(Ticket, once(() => layoutOf(...)))`). What is built from data, as rows, cards and forms, is then
+  under the rule, which it was not while the whole page was read as opened. This is the pattern to document.
+- **`once` takes a view that is made inside it out of the rule, with all it builds later.** So the view must be made
+  outside the `once` and only its options inside. This is easy to get wrong, and nothing says so when it is: worth a
+  check, or a `once` that refuses to return a component.
+- **Texts and attributes follow without effort**: a function in the place of the value. The cost was a parameter
+  type here and there that took a string and now takes `Reactive<string>`.
+- **"Which entity an address stands for" is always `once`**: `once(() => settings.lists.find(by code))`. Every
+  routed page with a code has it. A helper of the router or of the application could say it once.
+- **The static check reports a read once, by where it is read**, so a page can come out clean while it still
+  reaches a read that is reported under another page. The run in the browser found one such case. The check should
+  report per page that reaches the read, or say that a finding stands for several.
+- **Functions kept in the same option are judged together** (limit 7): one call of `isLabelled` while a view was
+  built reported the label of every model.
+- **The check and the run in the browser each found what the other missed.** The check did not follow a page that a
+  route takes out of a module with several (`import(...).then(pages => ({default: pages.one}))`), nor a tab in an
+  array that is spread into the tabs, so all product pages and most tabs passed it unread; the browser found them.
+  With both followed, the check found two tabs that the browser never opens because the data has none: the work of
+  a contact and the invoices of a user. Neither is enough alone, and the fixture of the check needs a case for each
+  way an author hands a view on.
+- **Structure that follows data takes `keyed` with the key handed to the builder**:
+  `keyed(() => canEdit(ticket), editable => ticketView(context, ticket, !editable))`. The builder may not read the
+  value again, so the key is the only way in, which reads well.
+- **What a form or a card starts with is `once`**: which card is open first, what a new entity is filled with. These
+  were the places where the rule first looked wrong and then turned out to ask a fair question.
+- **A kit component can settle a kind of read for all its users.** The page with tabs of an entity decides its tabs
+  in one `once`, and a row of a table decides once whether it is a heading. Pages then need no `once` of their own
+  for that. Generic components in JuiS should do the same and say so in their documentation.
+- **`once` that refuses a view found one on its first run**: the form that adds an option to a reference was made
+  inside `once`, which hid a read of the type of the ticket in it. The check does not see such a read either, as the
+  function comes out of the view of a field by a name (`const {above} = fieldViewOf(shown)`).
+- **Almost every `once` is one of two kinds**: the layout by settings, or the entity of the address. `untracked`
+  is left in a dozen places, all of them inside an effect, to do something there without following what it reads.
+  That is the line to draw for point 2: `once` in a build, `untracked` in an effect.
+

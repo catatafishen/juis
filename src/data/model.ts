@@ -1,0 +1,1579 @@
+import {batch, computed, isTracking, type Signal, signal, untracked} from "../core/signals.ts";
+import {Api, type Download, type Json, type JsonObject} from "./api.ts";
+import {Filter, idIn} from "./filter.ts";
+
+export const api = new Api();
+
+export type FieldKind = "string" | "number" | "boolean" | "date" | "timestamp" | "json";
+/** What a field of a kind holds. */
+export type ValueOfKind<Kind extends FieldKind> = {
+    string: string; number: number; boolean: boolean; date: Date; timestamp: Date; json: unknown;
+}[Kind];
+/**
+ * A plain value, or a relation to another model. An owned relation is saved together with its owner. A merged JSON
+ * field holds an object that the server keeps key by key: a save sends the keys that were changed and the server
+ * leaves the others as they are. That goes one level deep, so an object under a key is sent and replaced as a whole,
+ * and a key cannot be taken away, only set to null.
+ */
+export type FieldSpec = FieldKind | { to: string; many?: true; owned?: true } | { json: "merged" };
+
+/** How a field gets at its value, when an entity does not hold it under the name of the field. */
+interface Access {
+    get(entity: unknown): unknown;
+
+    set?(entity: unknown, value: unknown): void;
+
+    /** What the server has for the value. Left out where the value is worked out from other values. */
+    saved?(entity: unknown): unknown;
+}
+
+/** How many saves the server has answered, which is the time that questions and saves are told apart by. */
+let savesAnswered = 0;
+/** While an answer to a question is taken in: how many saves had been answered when it was asked. */
+let answerAskedAt: number | undefined;
+
+/**
+ * Takes in the answer to a question that was asked when `askedAt` saves were answered. An entity that was saved
+ * after that keeps what the save answered: the answer may have been read before the save, and would undo it here.
+ */
+function takingIn<T>(askedAt: number, body: () => T): T {
+    const outer = answerAskedAt;
+    answerAskedAt = askedAt;
+    try {
+        return body();
+    } finally {
+        answerAskedAt = outer;
+    }
+}
+
+/** The fields that are read while {@link readsUnsaved} looks at what something is worked out from. */
+let fieldsRead: [EntityObject, Field][] | undefined;
+
+/**
+ * Whether the body reads a value that is not saved yet, of any entity: whether what it works out may be another
+ * thing once everything is saved. In an effect, the effect runs again when one of those values changes.
+ */
+export function readsUnsaved(body: () => unknown): boolean {
+    const outer = fieldsRead;
+    const read: [EntityObject, Field][] = fieldsRead = [];
+    try {
+        body();
+    } finally {
+        fieldsRead = outer;
+    }
+    // What is worked out inside something that is worked out counts for both
+    outer?.push(...read);
+    return read.some(([entity, field]) => entity.$isChanged(field));
+}
+
+/**
+ * A field of a model. It is the way to a value when the field is not known by name where the code is written:
+ * `field.get(entity)` and `field.set(entity, value)`. Where it is, the entity has the value as a property.
+ */
+export class Field<Owner = unknown, Value = unknown> {
+    declare readonly types: { owner: Owner; value: Value };
+    /** The model whose entities have the field. */
+    readonly model: Model;
+    /** What the server calls the field, in a filter and in an order. A dotted path for a field of {@link Model.path}. */
+    readonly name: string;
+    readonly spec: FieldSpec;
+    readonly kind: FieldKind | "relation";
+    readonly many: boolean;
+    readonly owned: boolean;
+    /**
+     * Of a field at a path through references: the field at the end of the path and, for an entity, the one that has
+     * that field. Such a field is shown as the one at the end is. `steps` are the reference that the path starts
+     * with and the field that the rest of the path is, of what is referred to.
+     */
+    through?: { field: Field; holder: (entity: unknown) => unknown; steps: readonly [Field, Field] };
+    /**
+     * Of a field at a path: the names from the entity down to the value, which is how a save is told what to send.
+     * They are the fields of the entities on the way and, last, the key inside a JSON field.
+     */
+    readonly names: readonly string[];
+    readonly access: Access | undefined;
+    readonly #filled: Field<Owner>[] = [];
+
+    constructor(model: Model, name: string, spec: FieldSpec, access?: Access, names: readonly string[] = [name]) {
+        this.model = model;
+        this.name = name;
+        this.spec = spec;
+        const relation = typeof spec === "object" && "to" in spec ? spec : undefined;
+        const plain = typeof spec === "string" ? spec : "json";
+        this.kind = relation ? "relation" : plain;
+        this.many = relation?.many === true;
+        this.owned = relation?.owned === true;
+        this.access = access;
+        this.names = names;
+    }
+
+    get isRelation(): boolean {
+        return this.kind === "relation";
+    }
+
+    /** Whether a save sends the changed keys of the field only. See {@link FieldSpec}. */
+    get isMerged(): boolean {
+        return typeof this.spec === "object" && "json" in this.spec;
+    }
+
+    /**
+     * Whether the field can be set. One that is worked out from the entity cannot, and neither can one at a path
+     * through a reference to an entity that this one does not own: that entity is saved on its own, not with this one.
+     */
+    get isWritable(): boolean {
+        return !this.access || !!this.access.set;
+    }
+
+    get target(): Model {
+        return Model.named((this.spec as { to: string }).to);
+    }
+
+    /**
+     * What a save of the field is of, as the names from the entity down: the field, and what it {@link fills} in
+     * the entity that has it, which for a field at a path is the one at the end of the path.
+     */
+    get sentNames(): readonly (readonly string[])[] {
+        const end = this.through?.field ?? this;
+        const path = this.names.slice(0, this.names.length - end.names.length);
+        return [this.names, ...end.#filled.map(field => [...path, ...field.names])];
+    }
+
+    /**
+     * Whether the value is worked out from other values and so has no saved value of its own: a derived field, and
+     * a path that has the value of each of many.
+     */
+    get isWorkedOut(): boolean {
+        return this.through ? this.through.field.isWorkedOut : !!this.access && !this.access.saved;
+    }
+
+    /** The value of the field in the entity. Reading it in an effect runs the effect again when the entity changes. */
+    get(entity: Owner): Value {
+        return (this.access ? this.access.get(entity) : (entity as EntityObject).$read(this)) as Value;
+    }
+
+    set(entity: Owner, value: Value): void {
+        if (!this.access) {
+            (entity as EntityObject).$write(this, value);
+        } else if (this.access.set) {
+            this.access.set(entity, value);
+        } else {
+            throw new Error(`${this.model.name}.${this.name} cannot be set: it is worked out from the entity, or it is `
+                + "of an entity that this one refers to and does not own");
+        }
+    }
+
+    /**
+     * Says that setting this field fills in the others too, as choosing whom a bill is to fills in the address: a
+     * form of this field need not have them. A save of this field is then of them as well, and they are reverted
+     * with it, so that what was filled in is never left behind unsaved.
+     */
+    fills(...fields: Field<Owner>[]): this {
+        this.#filled.push(...fields.filter(field => field !== this));
+        return this;
+    }
+
+    /**
+     * Drops what is not saved of the field in the entity, a chosen file too, and of the children in an owned field.
+     * What the field {@link fills} is dropped with it.
+     */
+    revert(entity: Owner): void {
+        batch(() => [this, ...this.#filled].forEach(field => field.#drop(entity)));
+    }
+
+    /**
+     * The value that the server has for the field of the entity, whatever is changed here: the empty value for a new
+     * entity. A field at a path through references answers for the entity at the end of the path as it is referred
+     * to now, and what is referred to is the same object as ever. Reading it in an effect runs the effect again when
+     * the entity is saved. A field that {@link isWorkedOut} has no saved value, and asking for it is an error.
+     */
+    savedValue(entity: Owner): Value {
+        if (!this.access) {
+            return (entity as EntityObject).$savedValue(this) as Value;
+        }
+        if (this.through) {
+            const holder = this.through.holder(entity);
+            return (holder ? this.through.field.savedValue(holder) : undefined) as Value;
+        }
+        if (!this.access.saved) {
+            throw new Error(`${this.model.name}.${this.name} has no saved value: it is worked out from other values`);
+        }
+        return this.access.saved(entity) as Value;
+    }
+
+    /**
+     * Whether the entity has a value for the field that is not saved yet. Reading it in an effect runs the effect
+     * again when that changes. A field at a path through references answers for the entity at the end of the path,
+     * and one inside a JSON field is compared with its saved value. A value that is worked out is unsaved when
+     * something that it was worked out from is. A new entity has nothing saved, so every value of it is unsaved.
+     */
+    isDirty(entity: Owner): boolean {
+        if (!this.access) {
+            return (entity as EntityObject).$isChanged(this);
+        }
+        if (this.through) {
+            const holder = this.through.holder(entity);
+            return !!holder && this.through.field.isDirty(holder);
+        }
+        const live = entity as EntityObject;
+        live.$track(this);
+        if (this.name in live.$files) {
+            return true;
+        }
+        if (!this.access.saved) {
+            return readsUnsaved(() => this.get(entity));
+        }
+        const value = this.get(entity);
+        if (live.isNew) {
+            return value !== null && value !== undefined && !(Array.isArray(value) && value.length === 0);
+        }
+        return !sameValue(value, this.savedValue(entity), this.kind === "json");
+    }
+
+    fromJson(json: Json): unknown {
+        if (json === null || json === undefined) {
+            return this.many ? [] : null;
+        }
+        if (this.isRelation) {
+            return this.many ? (json as Json[]).map(item => this.target.ingest(item)) : this.target.ingest(json);
+        }
+        if (this.kind === "date") {
+            // A day has no time zone: read as UTC it would be the day before for a user west of Greenwich
+            const [year, month, day] = (json as string).slice(0, 10).split("-").map(Number);
+            return new Date(year!, month! - 1, day);
+        }
+        return this.kind === "timestamp" ? new Date(json as string) : json;
+    }
+
+    toJson(value: unknown): Json {
+        if (value === null || value === undefined) {
+            return null;
+        }
+        if (this.isRelation) {
+            return this.many ? (value as EntityObject[]).map(entity => entity.id) : (value as EntityObject).id;
+        }
+        if (this.kind === "date") {
+            const date = value as Date;
+            const pad = (part: number) => String(part).padStart(2, "0");
+            return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+        }
+        return this.kind === "timestamp" ? (value as Date).toISOString() : value as Json;
+    }
+
+    #drop(entity: Owner): void {
+        const live = entity as EntityObject;
+        if (!this.access) {
+            live.$revert(this);
+        } else if (this.through) {
+            const holder = this.isWritable && this.through.holder(entity);
+            if (holder) {
+                this.through.field.revert(holder);
+            }
+        } else if (this.access.set && this.access.saved) {
+            batch(() => {
+                live.$dropFile(this.name);
+                this.set(entity, this.savedValue(entity));
+            });
+        }
+    }
+}
+
+/**
+ * A reference to an entity that may not have been loaded: the server sends an entity in full once and its id
+ * afterwards. Every entity is its own reference, so nothing is wrapped.
+ */
+export interface Ref<T> {
+    readonly id: number;
+    /** Whether the entity is here. Asking does not fetch it. */
+    readonly isLoaded: boolean;
+    /**
+     * The entity, or undefined until it is loaded: for an effect, a cell or another function that is read again,
+     * which this has the entity fetched for and which runs again when it arrives. Anywhere else nothing would run
+     * again, so reading it there while the entity is not loaded is an error: see {@link loadIfNeeded} and
+     * {@link loadAndRead}.
+     */
+    readonly loaded: T | undefined;
+
+    /** The entity once it is loaded. It is fetched only when it is not loaded yet: see {@link reload}. */
+    loadIfNeeded(): Promise<T>;
+
+    /** Fetches the entity again, for what the server has changed about it. Changes that are not saved stay. */
+    reload(): Promise<T>;
+}
+
+export interface Entity {
+    /** Negative until the entity is saved for the first time. */
+    readonly id: number;
+    readonly isLoaded: boolean;
+    readonly loaded: this | undefined;
+    readonly isNew: boolean;
+    readonly isDirty: boolean;
+
+    loadIfNeeded(): Promise<this>;
+
+    save(options?: SaveOptions<this>): Promise<this>;
+
+    /**
+     * Chooses a file for a field that the server keeps a file in, and has the address of: it is sent after the
+     * fields with the next save, and the field then has the address of the new file. Null drops the chosen file.
+     */
+    chooseFile(field: Field<this, string | null>, file: File | null): void;
+
+    /** The file that {@link chooseFile} chose for the field and that is not saved yet. */
+    chosenFile(field: Field<this, string | null>): File | undefined;
+
+    delete(): Promise<void>;
+
+    /** Drops the changes that have not been saved, chosen files too. */
+    revert(): void;
+
+    reload(): Promise<this>;
+}
+
+/**
+ * A field together with something about one use of it, as how a screen shows it. It is not the field: there is one
+ * object for a field, which is what fields are compared by, and this refers to it.
+ */
+export interface FieldWrapper<T = unknown> {
+    readonly field: Field<T>;
+}
+
+export interface SaveOptions<T = unknown> {
+    /**
+     * The fields that the save is of, as those of a form: what else is changed in the entity is not sent and stays a
+     * change. A field at a path through what the entity owns (`price.amount`) sends that field of the child, an
+     * owned field (`billItems`) every change of its children, and a key of a merged JSON field
+     * (`extraFields.color`) that key. Left out, every change is sent, as it is of a new entity whatever this says.
+     * A form hands over its fields as it shows them, see {@link FieldWrapper}.
+     */
+    only?: readonly (Field<T> | FieldWrapper<T>)[];
+    /** Goes to the server with the save, for what it takes besides the fields of the entity. */
+    more?: JsonObject;
+    /**
+     * Where a new entity is sent when the server makes it in another way than usual, as a copy of another one:
+     * `copy.save({createAt: "products/copy/12"})`.
+     */
+    createAt?: string;
+    /**
+     * The entity that owns this one, directly or through what it owns, when this one is saved with its owner and has
+     * no address of its own: `item.save({throughOwner: bill})`. The request is the owner's, and of the owner and of what
+     * else it owns nothing is sent. A list on the way goes as it is, though, so a row that is new in it is made.
+     */
+    throughOwner?: Entity;
+}
+
+/** What a save is going to send of an entity, for {@link Model.beforeSave} to ask about and to change. */
+export interface Saving<T = unknown> {
+    /** Whether the field is sent: it has a value that is not saved, and the save is of it. */
+    has(field: Field<T>): boolean;
+
+    /** Makes the save send the fields too, for what the hook changes in fields that the save is not of. */
+    add(...fields: Field<T>[]): void;
+
+    /** Keeps the fields out of the save. What is changed in them stays a change that is not saved. */
+    exclude(...fields: Field<T>[]): void;
+}
+
+/**
+ * The fields that a save is of, as a tree: under a field are the fields of the children it owns, or the keys of its
+ * JSON. `all` is in for everything under it but what is excluded.
+ */
+class Scope {
+    readonly all: boolean;
+    readonly #parts = new Map<string, Scope>();
+    readonly #excluded = new Set<string>();
+
+    constructor(all: boolean, fields: readonly Field[] = []) {
+        this.all = all;
+        fields.forEach(field => field.sentNames.forEach(names => this.add(names)));
+    }
+
+    /** What the save is of under the name, or undefined when it is not of it at all. */
+    of(name: string): Scope | undefined {
+        if (this.#excluded.has(name)) {
+            return undefined;
+        }
+        let part = this.#parts.get(name);
+        if (!part && this.all) {
+            part = new Scope(true);
+            this.#parts.set(name, part);
+        }
+        return part;
+    }
+
+    has([name = "", ...rest]: readonly string[]): boolean {
+        const part = this.of(name);
+        return !!part && (rest.length === 0 || part.has(rest));
+    }
+
+    add([name = "", ...rest]: readonly string[]): void {
+        this.#excluded.delete(name);
+        if (rest.length === 0) {
+            this.#parts.set(name, new Scope(true));
+            return;
+        }
+        let part = this.of(name);
+        if (!part) {
+            part = new Scope(false);
+            this.#parts.set(name, part);
+        }
+        part.add(rest);
+    }
+
+    exclude([name = "", ...rest]: readonly string[]): void {
+        if (rest.length === 0) {
+            this.#excluded.add(name);
+        } else {
+            this.of(name)?.exclude(rest);
+        }
+    }
+
+    /** Each child of an owned field has a scope of its own, as a hook of one says nothing about the others. */
+    copy(): Scope {
+        const copy = new Scope(this.all);
+        this.#parts.forEach((part, name) => copy.#parts.set(name, part.copy()));
+        this.#excluded.forEach(name => copy.#excluded.add(name));
+        return copy;
+    }
+}
+
+let lastTemporaryId = 0;
+
+const isJsonObject = (value: unknown): value is JsonObject =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * The keys of a JSON object that have another value than in the base, with their values, or undefined for a value
+ * that is no object. A key that is missing is the same as one that is null: the server may leave such a key out.
+ */
+function changedKeys(value: unknown, base: unknown): JsonObject | undefined {
+    if (!isJsonObject(value)) {
+        return undefined;
+    }
+    const from = isJsonObject(base) ? base : {};
+    const text = (json: Json | undefined) => JSON.stringify(json ?? null);
+    return Object.fromEntries([...new Set([...Object.keys(value), ...Object.keys(from)])]
+        .filter(key => text(value[key]) !== text(from[key]))
+        .map(key => [key, value[key] ?? null]));
+}
+
+/** Whether two values of a field are the same to a reader: dates by their time, lists by their items. */
+function sameValue(one: unknown, other: unknown, isJson: boolean): boolean {
+    if (Object.is(one, other)) {
+        return true;
+    }
+    if (one instanceof Date && other instanceof Date) {
+        return one.getTime() === other.getTime();
+    }
+    if (isJson) {
+        // The keys of an object may come in another order from the server than they were put in here
+        const changed = isJsonObject(other) ? changedKeys(one, other) : undefined;
+        return changed ? Object.keys(changed).length === 0 : JSON.stringify(one) === JSON.stringify(other);
+    }
+    return Array.isArray(one) && Array.isArray(other) && one.length === other.length
+        && one.every((item, index) => Object.is(item, other[index]));
+}
+
+/** The entities that reading {@link Ref.loaded} has fetched while {@link loadAndRead} reads. */
+let fetchesStarted: Map<EntityObject, Promise<void>> | undefined;
+
+/**
+ * What `read` gives once the entities that it goes through are here, for code that runs once, as a click does:
+ * `await loadAndRead(() => ticket.customer?.loaded?.name)`. It reads, waits for what that had fetched and reads again,
+ * until nothing more is fetched, so `read` may run several times and should only read. An entity that the server
+ * does not have, or that could not be fetched, stays missing.
+ */
+export const loadAndRead = <T>(read: () => T): Promise<T> => readAfter(read, new Set());
+
+async function readAfter<T>(read: () => T, waitedFor: ReadonlySet<EntityObject>): Promise<T> {
+    const outer = fetchesStarted;
+    const started = fetchesStarted = new Map<EntityObject, Promise<void>>();
+    let value: T;
+    try {
+        // Inside a computed value the read is one that is read again, which is what `loaded` asks for
+        value = computed(read).value;
+    } finally {
+        fetchesStarted = outer;
+    }
+    const fresh = [...started.keys()].filter(entity => !waitedFor.has(entity));
+    if (fresh.length === 0) {
+        return value;
+    }
+    await Promise.allSettled(started.values());
+    return readAfter(read, new Set([...waitedFor, ...fresh]));
+}
+
+/**
+ * The fields of an entity are accessors of its prototype, which `{...entity}`, `Object.assign` and `structuredClone`
+ * leave out: the copy would have the type of the entity and none of its values. They read this property, so the
+ * mistake fails where it is made.
+ */
+const NOT_COPIED: PropertyDescriptor = {
+    enumerable: true,
+    get(this: EntityObject) {
+        throw new Error(`An entity cannot be spread or cloned: ${this.$model.name}.valuesOf(entity) has the values of `
+            + "its fields, for making another one like it or for reading them as a plain object.");
+    },
+};
+
+/**
+ * The one live object of an entity. It holds the values from the server and, on top, the changes made here that are
+ * not saved yet. Fields are accessors on the prototype that {@link Model} makes for its entities.
+ */
+export class EntityObject implements Entity {
+    declare readonly $model: Model;
+    $server: Record<string, unknown> = {};
+    $changes: Record<string, unknown> = {};
+    $files: Record<string, File> = {};
+    $isLoaded = false;
+    $saving: Promise<this> | undefined;
+    /** How many saves the server had answered when it answered the last one of this entity. See {@link takingIn}. */
+    $savedAt = 0;
+    /** Counts every change, for what is about the entity as a whole: whether it is loaded, dirty or has a file. */
+    readonly $version = signal(0);
+    /** One count for each field that has been read, so that a change runs only the effects that read that field. */
+    readonly $fieldVersions = new Map<string, Signal<number>>();
+
+    constructor() {
+        Object.defineProperty(this, "$copied", NOT_COPIED);
+    }
+
+    get id(): number {
+        return this.$server.id as number;
+    }
+
+    get isLoaded(): boolean {
+        this.$version.track();
+        return this.$isLoaded;
+    }
+
+    get loaded(): this | undefined {
+        if (this.isLoaded) {
+            return this;
+        }
+        if (!isTracking()) {
+            throw new Error(`${this.$model.name} ${this.id} is not loaded, and "loaded" was read where nothing runs again `
+                + "when it arrives, so it would be missing for good. Outside an effect, a cell or another function that "
+                + "is read again, `await entity.loadIfNeeded()` gives the entity, `await loadAndRead(() => …)` reads "
+                + "through several, and `isLoaded` says whether it is here.");
+        }
+        const fetching = this.$model.$fetchWithOthers(this);
+        fetchesStarted?.set(this, fetching);
+        fetching.catch((error: unknown) => console.error(`Could not load ${this.$model.name} ${this.id}`, error));
+        return undefined;
+    }
+
+    get isNew(): boolean {
+        return this.id < 0;
+    }
+
+    get isDirty(): boolean {
+        this.$version.track();
+        return Object.keys(this.$changes).length > 0 || Object.keys(this.$files).length > 0
+            || this.$ownedChildren().some(child => child.isNew || child.isDirty);
+    }
+
+    async loadIfNeeded(): Promise<this> {
+        if (!this.$isLoaded) {
+            await this.$model.$fetchWithOthers(this);
+        }
+        return this;
+    }
+
+    /**
+     * A save that is asked for while another is on its way waits for that one, so a new entity is not created twice,
+     * and then sends what has been changed in the meantime, if anything. It is sent also when the one before it fails:
+     * that failure is told to whoever asked for that save, and is not the answer to this one.
+     */
+    save(options: SaveOptions<this> = {}): Promise<this> {
+        // The request is that of the owner, so it is the owner's saves that this one waits for
+        const sender = (options.throughOwner ?? this) as EntityObject;
+        const hasMore = () => Object.keys(options.more ?? {}).length > 0 || untracked(() => this.isDirty);
+        const send = () => sender.$send(options, this).then(() => this);
+        const next = () => hasMore() ? send() : this;
+        const sending = sender.$saving ? sender.$saving.then(next, next) : send();
+        const saving: Promise<this> = sending.finally(() => {
+            if (sender.$saving === saving) {
+                sender.$saving = undefined;
+            }
+        });
+        sender.$saving = saving;
+        return saving;
+    }
+
+    /** Sends the save of `saved`, which is this entity or one that it owns. A new owner is sent whole. */
+    async $send({only, more, createAt}: SaveOptions, saved: EntityObject = this): Promise<this> {
+        const fields = only?.map(entry => entry instanceof Field ? entry : entry.field);
+        const scopes = this.isNew ? this.$scopes(new Scope(true)) : saved.$scopes(new Scope(!fields || saved.isNew, fields));
+        if (!scopes.has(this) && !this.$leadTo(saved, scopes)) {
+            throw new Error(`${saved.$model.name} ${saved.id} is not saved through ${this.$model.name} ${this.id}, `
+                + "which does not own it");
+        }
+        const scope = scopes.get(this)!;
+        // One after another, as a hook may wait for something
+        await [...scopes]
+            .filter(([entity]) => entity === this || entity.isNew || untracked(() => entity.isDirty))
+            .reduce((previous, [entity, its]) => previous.then(() => entity.$prepare(its)), Promise.resolve());
+        const {path} = this.$model;
+        // What is changed while the request is on its way is not in it, and stays a change after it
+        const sent = new Map<EntityObject, Record<string, unknown>>();
+        const body = {...this.$patch(scopes, sent), ...more};
+        const response = this.isNew
+            ? await api.request<{ data: JsonObject }>("POST", createAt ?? path, {body})
+            : await api.request<{ data: JsonObject }>("PATCH", `${path}/${this.id}`, {body: {id: this.id, ...body}});
+        this.$model.$applySaved(this, response.data, sent);
+        const files = Object.entries(this.$files)
+            .filter(([name]) => scope.has(this.$model.findField(name)?.names ?? [name]));
+        // One after another, as the server saves the entity with each file
+        await files.reduce((previous, [name, file]) => previous
+            .then(() => api.upload<{ data: JsonObject }>(`${path}/${this.id}/${name}`, file))
+            .then(uploaded => {
+                delete this.$files[name];
+                this.$model.$applySaved(this, uploaded.data);
+            }), Promise.resolve());
+        this.$model.writes.update(count => count + 1);
+        await this.$reloadAffected();
+        return this;
+    }
+
+    /** The scope of the entity and of each child that it owns and that the save is of, new children whole. */
+    $scopes(scope: Scope, scopes = new Map<EntityObject, Scope>()): Map<EntityObject, Scope> {
+        scopes.set(this, scope);
+        this.$model.fieldList.filter(field => field.owned).forEach(field => {
+            const part = scope.of(field.name);
+            this.$ownedChildren(field).forEach(child => {
+                if (child.isNew) {
+                    child.$scopes(new Scope(true), scopes);
+                } else if (part) {
+                    child.$scopes(part.copy(), scopes);
+                }
+            });
+        });
+        return scopes;
+    }
+
+    /**
+     * Gives this entity and those on the way down to one that it owns a scope of nothing but the field that leads on,
+     * so that a save of the owned one goes through them and takes nothing of theirs along. False when it owns no such.
+     */
+    $leadTo(owned: EntityObject, scopes: Map<EntityObject, Scope>): boolean {
+        if (this === owned) {
+            return true;
+        }
+        const leading = this.$model.fieldList.find(field => field.owned
+            && this.$ownedChildren(field).some(child => child.$leadTo(owned, scopes)));
+        if (leading) {
+            scopes.set(this, new Scope(false, [leading]));
+        }
+        return !!leading;
+    }
+
+    /**
+     * Runs the hook of the model before a save. What the hook changes in a field that the save is not of has to be
+     * added to the save or excluded from it there, so that it is never by mistake that a change stays unsaved.
+     */
+    async $prepare(scope: Scope): Promise<void> {
+        const model = this.$model;
+        if (!model.beforeSave) {
+            return;
+        }
+        const before = {...this.$changes};
+        const excluded = new Set<string>();
+        await model.beforeSave(this, {
+            has: field => scope.has(field.names) && untracked(() => field.isDirty(this)),
+            add: (...fields) => fields.forEach(field => scope.add(field.names)),
+            exclude: (...fields) => fields.forEach(field => {
+                scope.exclude(field.names);
+                excluded.add(field.names[0]!);
+            }),
+        });
+        const unsaid = [...new Set([...Object.keys(before), ...Object.keys(this.$changes)])]
+            .filter(name => !Object.is(before[name], this.$changes[name]) && !scope.has([name]) && !excluded.has(name));
+        if (unsaid.length > 0) {
+            throw new Error(`${model.name}.beforeSave changed ${unsaid.join(", ")}, which the save is not of: `
+                + "the hook has to add the field to the save or exclude it, with what it is given besides the entity");
+        }
+    }
+
+    chooseFile(field: Field<this, string | null>, file: File | null): void {
+        if (file) {
+            this.$files[field.name] = file;
+            this.$changed([field.name]);
+        } else {
+            this.$dropFile(field.name);
+        }
+    }
+
+    $dropFile(name: string): void {
+        if (name in this.$files) {
+            delete this.$files[name];
+            this.$changed([name]);
+        }
+    }
+
+    chosenFile(field: Field<this, string | null>): File | undefined {
+        this.$version.track();
+        return this.$files[field.name];
+    }
+
+    async delete(): Promise<void> {
+        await api.request("DELETE", `${this.$model.path}/${this.id}`);
+        batch(() => {
+            this.$server.deleted = true;
+            this.$changed(["deleted"]);
+            this.$model.revision.update(count => count + 1);
+            this.$model.writes.update(count => count + 1);
+        });
+        await this.$reloadAffected();
+    }
+
+    async reload(): Promise<this> {
+        await this.$model.fetch(this.id);
+        return this;
+    }
+
+    async $reloadAffected(): Promise<void> {
+        const affected = untracked(() => this.$model.affects?.(this) ?? []);
+        batch(() => this.$model.affectsListsOf.forEach(model => model.revision.update(count => count + 1)));
+        await Promise.all(affected.flatMap(entity => entity?.reload() ?? []));
+    }
+
+    revert(): void {
+        batch(() => {
+            this.$ownedChildren().forEach(child => child.revert());
+            const reverted = [...Object.keys(this.$changes), ...Object.keys(this.$files)];
+            this.$changes = {};
+            this.$files = {};
+            this.$changed(reverted);
+        });
+    }
+
+    $revert(field: Field): void {
+        batch(() => {
+            if (field.owned) {
+                this.$ownedChildren(field).forEach(child => child.revert());
+            }
+            delete this.$changes[field.name];
+            delete this.$files[field.name];
+            this.$changed([field.name]);
+        });
+    }
+
+    /** Runs the effects again that read one of the fields, and those that read something about the whole entity. */
+    $changed(fieldNames: readonly string[]): void {
+        batch(() => {
+            fieldNames.forEach(name => {
+                const version = this.$fieldVersions.get(name);
+                if (version) {
+                    version.update(count => count + 1);
+                }
+            });
+            this.$version.update(count => count + 1);
+        });
+    }
+
+    /**
+     * Drops the changes that a save sent, unless they were changed again while it was on its way. The keys of a
+     * merged JSON field are not dropped here: the server answers with the whole object, and {@link $rebase} leaves
+     * what is still another value than it has.
+     */
+    $settle(sent: Record<string, unknown>): void {
+        const fields = this.$model.fields as Record<string, Field>;
+        const settled = Object.keys(sent).filter(name => name in this.$changes && Object.is(this.$changes[name], sent[name])
+            && !(fields[name]?.isMerged && isJsonObject(sent[name])));
+        settled.forEach(name => delete this.$changes[name]);
+        this.$changed(settled);
+    }
+
+    $withOwned(): EntityObject[] {
+        return [this, ...this.$ownedChildren().flatMap(child => child.$withOwned())];
+    }
+
+    $read(field: Field): unknown {
+        this.$track(field);
+        fieldsRead?.push([this, field]);
+        return field.name in this.$changes ? this.$changes[field.name] : this.$serverValue(field);
+    }
+
+    $savedValue(field: Field): unknown {
+        this.$track(field);
+        return this.$serverValue(field);
+    }
+
+    $track(field: Field): void {
+        let version = this.$fieldVersions.get(field.name);
+        if (!version) {
+            version = signal(0);
+            this.$fieldVersions.set(field.name, version);
+        }
+        version.track(() => `${this.$model.name}.${field.name}`);
+    }
+
+    /** Whether the field has a change, a chosen file or, for what the entity owns, a child that is new or changed. */
+    $isChanged(field: Field): boolean {
+        this.$track(field);
+        return field.name in this.$changes || field.name in this.$files
+            || (field.owned && this.$ownedChildren(field).some(child => child.isNew || child.isDirty));
+    }
+
+    /** The server leaves out a field that has no value, so it reads as the field's empty value, as its type says. */
+    $serverValue(field: Field): unknown {
+        if (!(field.name in this.$server)) {
+            this.$server[field.name] = field.fromJson(null);
+        }
+        return this.$server[field.name];
+    }
+
+    $write(field: Field, value: unknown): void {
+        const isChange = field.name in this.$changes;
+        const isJson = field.kind === "json";
+        if (sameValue(value, isChange ? this.$changes[field.name] : this.$serverValue(field), isJson)) {
+            return;
+        }
+        if (sameValue(value, this.$serverValue(field), isJson)) {
+            delete this.$changes[field.name];
+        } else {
+            this.$changes[field.name] = value;
+        }
+        this.$changed([field.name]);
+    }
+
+    /** Takes the values that the server sent. Nothing runs again for an answer that says what was known already. */
+    $apply(json: JsonObject): void {
+        if (answerAskedAt !== undefined && this.$savedAt > answerAskedAt) {
+            return;
+        }
+        const changed = this.$model.fieldList.filter(field => {
+            if (!(field.name in json)) {
+                return false;
+            }
+            const value = field.fromJson(json[field.name]!);
+            if (sameValue(this.$server[field.name], value, field.kind === "json")) {
+                return false;
+            }
+            if (field.isMerged) {
+                this.$rebase(field, value);
+            }
+            this.$server[field.name] = value;
+            return true;
+        });
+        if (changed.length > 0 || !this.$isLoaded) {
+            this.$isLoaded = true;
+            this.$changed(changed.map(field => field.name));
+        }
+    }
+
+    /**
+     * Puts the change of a merged JSON field on top of a new value from the server: the keys that were changed here
+     * stay changed, and the others are as the server has them now. So a save that sent some of the keys leaves the
+     * rest a change, and what somebody else saved in another key is not taken back by the next save from here.
+     */
+    $rebase(field: Field, value: unknown): void {
+        const changed = changedKeys(this.$changes[field.name], this.$server[field.name]);
+        if (!changed) {
+            return;
+        }
+        const rebased = {...(isJsonObject(value) ? value : {}), ...changed};
+        if (sameValue(rebased, value, true)) {
+            delete this.$changes[field.name];
+        } else {
+            this.$changes[field.name] = rebased;
+        }
+    }
+
+    /**
+     * What a save sends of the entity, within the scope that the save has for it: the changed fields, and the owned
+     * children that are new or changed themselves. `sent` gets the changes that are in it, to be settled afterwards.
+     */
+    $patch(scopes: ReadonlyMap<EntityObject, Scope>, sent: Map<EntityObject, Record<string, unknown>>): JsonObject {
+        const scope = scopes.get(this) ?? new Scope(this.isNew);
+        const patch: JsonObject = {};
+        const settling: Record<string, unknown> = {};
+        sent.set(this, settling);
+        for (const field of this.$model.fieldList) {
+            const part = scope.of(field.name);
+            const json = part && this.$sentOf(field, part, scopes, sent);
+            if (json !== undefined) {
+                patch[field.name] = json;
+                if (field.name in this.$changes) {
+                    settling[field.name] = this.$changes[field.name];
+                }
+            }
+        }
+        return patch;
+    }
+
+    /** What a save sends of a field, of which `part` is what the save is of, or undefined when that is nothing. */
+    $sentOf(field: Field, part: Scope, scopes: ReadonlyMap<EntityObject, Scope>,
+            sent: Map<EntityObject, Record<string, unknown>>): Json | undefined {
+        const isChange = field.name in this.$changes;
+        const value = untracked(() => this.$read(field));
+        if (field.owned) {
+            const children = [value as EntityObject | EntityObject[] | null ?? []].flat()
+                .map(child => child.$ownedJson(scopes, sent));
+            if (!isChange && children.every(child => typeof child !== "object")) {
+                return undefined;
+            }
+            return field.many ? children : children[0] ?? null;
+        }
+        if (!isChange) {
+            return undefined;
+        }
+        const keys = field.isMerged ? changedKeys(value, this.$serverValue(field)) : undefined;
+        if (keys) {
+            const within = Object.fromEntries(Object.entries(keys).filter(([key]) => part.of(key)));
+            return Object.keys(within).length > 0 ? within : undefined;
+        }
+        return part.all ? field.toJson(value) : undefined;
+    }
+
+    /** What stands for a child in the save of its owner: what is sent of it with its id, or only the id. */
+    $ownedJson(scopes: ReadonlyMap<EntityObject, Scope>, sent: Map<EntityObject, Record<string, unknown>>): Json {
+        const patch = this.$patch(scopes, sent);
+        if (this.isNew) {
+            return patch;
+        }
+        return Object.keys(patch).length > 0 ? {id: this.id, ...patch} : this.id;
+    }
+
+    $ownedChildren(only?: Field): EntityObject[] {
+        return untracked(() => this.$model.fieldList
+            .filter(field => field.owned && (!only || field === only))
+            .flatMap(field => this.$read(field) as EntityObject | EntityObject[] | null ?? []));
+    }
+}
+
+/** One step of the order of a list: the field that the server sorts by and the direction. */
+export interface Order<T = unknown> {
+    readonly field: Field<T>;
+    readonly descending: boolean;
+}
+
+type Sortable = string | number | boolean | Date | null | undefined;
+
+/** Smallest first. A reference cannot be sorted by; sort by a field of what it refers to: `Ticket.path("status.ordinal")`. */
+export const asc = <T>(field: Field<T, Sortable>): Order<T> => ({field, descending: false});
+/** Largest first. */
+export const desc = <T>(field: Field<T, Sortable>): Order<T> => ({field, descending: true});
+
+export interface ListOptions<T = unknown> {
+    filter?: Filter;
+    /** The first counts most. */
+    orderBy?: readonly Order<T>[];
+    /**
+     * Leaves the rows that have the text in one of the fields. The server puts the rows that match best in `orderBy`
+     * first. An empty text leaves every row.
+     */
+    search?: { text: string; fields: readonly Field<T>[]; orderBy?: readonly Field<T>[] };
+    firstRow?: number;
+    maxRows?: number;
+    /** Worked out from every row that the filter and the search leave, whichever rows the page has. */
+    aggregates?: readonly Aggregate<T>[];
+    query?: Record<string, string | number | undefined>;
+    headers?: Record<string, string | number | undefined>;
+    /** Where the server has a list of its own choosing of the model, instead of the list of all: `bills/top-up/7`. */
+    path?: string;
+}
+
+export interface Page<T> {
+    rows: T[];
+    total: number;
+    /** What the server worked out of the aggregates that were asked for. It leaves a sum out of a very long list. */
+    aggregates: ReadonlyMap<Aggregate<T>, number>;
+    metadata: JsonObject;
+}
+
+/** A number that the server works out from every row of a list: `sum(Bill.fields.totalVat)`. */
+export interface Aggregate<T = unknown> {
+    readonly kind: "sum" | "count";
+    readonly field: Field<T>;
+}
+
+export const sum = <T>(field: Field<T, number | null | undefined>): Aggregate<T> => ({kind: "sum", field});
+/** How many different values the field has among the rows. Of the id, that is how many rows there are. */
+export const count = <T>(field: Field<T>): Aggregate<T> => ({kind: "count", field});
+
+export type ExportFormat = "csv" | "excel" | "html" | "pdf";
+
+const MEDIA_TYPES: Record<ExportFormat, string> = {
+    csv: "text/csv",
+    excel: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    html: "text/html",
+    pdf: "application/pdf",
+};
+
+export interface ExportColumn<T = unknown> {
+    /** A reference has no text of its own; export a field of what it refers to: `Ticket.fieldAt("status.name")`. */
+    field: Field<T>;
+    /** What stands above the column. The file has that row only when every column has a title, and never as csv. */
+    title?: string;
+    /** Adds a row with the sum of the column under the rows, which csv does not have. Only amounts are summed. */
+    summed?: boolean;
+}
+
+export interface ExportOptions<T = unknown> extends Pick<ListOptions<T>, "filter" | "orderBy" | "search" | "query"> {
+    format: ExportFormat;
+    columns: readonly ExportColumn<T>[];
+}
+
+/** The headers for which rows a list has and how they are sorted, which a page and an export of it share. */
+function narrowing({filter, orderBy, search}: Pick<ListOptions, "filter" | "orderBy" | "search">) {
+    const names = (fields: readonly Field[] = []) => fields.map(field => field.name);
+    return {
+        "Order-By": orderBy?.map(({
+                                      field,
+                                      descending
+                                  }) => field.name + (descending ? " desc" : "")).join(", ") || undefined,
+        "Where": filter && filter.json !== true ? filter.toString() : undefined,
+        "Suggestion-Filter": search?.text ? JSON.stringify({
+            searchString: search.text, fields: names(search.fields), orderBy: names(search.orderBy),
+        }) : undefined,
+    };
+}
+
+type Values = Record<string, unknown>;
+
+/** What a step of a path takes out of many: one by its place (`0`) or by its name (`_site`), or else all of them. */
+function picked(many: Values[], pick: string | undefined): Values | Values[] | null {
+    if (pick === undefined) {
+        return many;
+    }
+    return (pick.startsWith("_") ? many.find(one => one.name === pick.slice(1)) : many[Number(pick)]) ?? null;
+}
+
+/** A copy of a JSON object in which the value at the keys is another one. */
+const withValue = (json: unknown, [key = "", ...rest]: string[], value: Json): Json => ({
+    ...(json as JsonObject | null),
+    [key]: rest.length > 0 ? withValue((json as JsonObject | null)?.[key], rest, value) : value,
+});
+
+/** What a path finds behind a reference: one entity, each of many, or none. */
+type Found = Entity | Entity[] | null;
+
+/**
+ * The access of a field at a path through a reference, to the inner field of what is referred to or to that itself.
+ * It is set only through what the entity owns, which is saved with it.
+ */
+function behindReference(referred: (entity: unknown) => Found, inner: Field | undefined, isOwned: boolean): Access {
+    const valueOf = (found: Entity | null) => {
+        if (!inner) {
+            return found;
+        }
+        const loaded = found?.loaded;
+        return loaded ? inner.get(loaded) : undefined;
+    };
+    return {
+        get(entity) {
+            const found = referred(entity);
+            return Array.isArray(found) ? found.map(valueOf) : valueOf(found);
+        },
+        set: isOwned && inner?.isWritable ? (entity, value) => {
+            const found = referred(entity);
+            if (found && !Array.isArray(found)) {
+                inner.set(found, value);
+            }
+        } : undefined,
+    };
+}
+
+/** What a field at a path from `holder` is: what the rest of the path is, or else what the holder refers to or keeps. */
+function specAtPath(holder: Field, inner: Field | undefined, kind: FieldKind, each: boolean): FieldSpec {
+    const spec = inner?.spec ?? (holder.isRelation ? {to: holder.target.name} : kind);
+    if (!each) {
+        return spec;
+    }
+    return typeof spec === "object" && "to" in spec ? {to: spec.to, many: true} : "json";
+}
+
+/** What a field at a path through the reference `holder` has as its {@link Field.through}. */
+function throughReference(holder: Field, inner: Field, referred: (entity: unknown) => Entity | null): Field["through"] {
+    const end = inner.through;
+    return {
+        field: end?.field ?? inner,
+        steps: [holder, inner],
+        holder: entity => {
+            // Asking who holds the value does not fetch anybody: reading the value does
+            const referredTo = referred(entity);
+            const found = referredTo?.isLoaded ? referredTo : undefined;
+            return end && found ? end.holder(found) : found;
+        },
+    };
+}
+
+/** The access of a field at the keys inside a JSON field. The field itself says how its value is written as JSON. */
+function insideJson(holder: Field, keys: readonly string[], field: () => Field): Access {
+    const within = (whole: unknown) => {
+        const json = keys.reduce<unknown>((value, key) => (value as Values | null)?.[key], whole);
+        return field().fromJson((json ?? null) as Json);
+    };
+    return {
+        get: entity => within(holder.get(entity)),
+        saved: entity => within(holder.savedValue(entity)),
+        set(entity, value) {
+            holder.set(entity, withValue(holder.get(entity), [...keys], field().toJson(value)));
+        },
+    };
+}
+
+type Related = Entity | Ref<Entity>;
+/** What a field is declared as when its values are of the type `Value`. A value of an unknown type may be anything. */
+type SpecOf<Value> =
+    unknown extends Value ? FieldSpec
+        : [NonNullable<Value>] extends [Related] ? { to: string; owned?: true }
+            : [NonNullable<Value>] extends [readonly Related[]] ? { to: string; many: true; owned?: true }
+                : [NonNullable<Value>] extends [string] ? "string"
+                    : [NonNullable<Value>] extends [number] ? "number"
+                        : [NonNullable<Value>] extends [boolean] ? "boolean"
+                            : [NonNullable<Value>] extends [Date] ? "date" | "timestamp"
+                                : "json" | { json: "merged" };
+/** The declaration of every field of an entity of the type `T`, but the id, which every model has. */
+type SpecsOf<T> = { [K in Exclude<FieldName<T>, "id">]: SpecOf<T[K]> };
+
+/** The names of the fields that an entity of the type `T` has. */
+export type FieldName<T> = Exclude<keyof T, Exclude<keyof Entity, "id">> & string;
+type FieldsOf<T> = { [K in FieldName<T>]: Field<T, T[K]> };
+
+type Referred<Value> = NonNullable<Value> extends Ref<infer Target> ? Target : never;
+type Reached<Value> = [Value] extends [never] ? never : Value | undefined;
+type ReachedOfEach<Value> = [Value] extends [never] ? never : (Value | undefined)[];
+/** What each one of a relation to many is. */
+type EachOf<Many> = Many extends readonly (infer Each)[] ? Each extends Ref<infer Target> ? Target : never : never;
+/**
+ * The type of the value at a path through references: `status.type`. It is `never` for a path that does not exist.
+ * A value behind a reference is undefined until what is referred to is loaded. Behind a relation to many, the value
+ * is that of each of them: `ticketResources.resource` is the resources of a ticket.
+ */
+export type PathValue<T, Path extends string> =
+    Path extends FieldName<T> ? T[Path]
+        : Path extends `${infer Head}.${infer Rest}`
+            ? Head extends FieldName<T>
+                ? T[Head] extends readonly unknown[] ? ReachedOfEach<PathValue<EachOf<T[Head]>, Rest>>
+                    : Reached<PathValue<Referred<T[Head]>, Rest>>
+                : never
+            : never;
+/** Those of the paths that exist: each one is judged on its own, so one that exists does not carry another. */
+type ExistingPath<T, Path extends string> =
+    Path extends unknown ? [PathValue<T, Path>] extends [never] ? never : Path : never;
+
+/** Every model by its name, which is how a relation says what it refers to. */
+const models = new Map<string, Model>();
+
+let reportUnknownField = (model: Model, name: string): void => console.warn(`${model.name} has no field ${name}`);
+
+/**
+ * Says what happens when the settings name a field that a model does not have, which {@link Model.findFields} leaves
+ * out: a warning in the console unless something else is asked for here, as telling whoever sets the application up.
+ */
+export function onUnknownField(report: (model: Model, name: string) => void): void {
+    reportUnknownField = report;
+}
+
+/**
+ * One kind of entity: its fields, its REST resource and the identity map that makes sure an entity is one object
+ * however many responses mention it.
+ */
+export class Model<T extends Entity = Entity> {
+    readonly name: string;
+    readonly path: string;
+    readonly fields: FieldsOf<T>;
+    readonly fieldList: readonly Field<T>[];
+    /** The field of the id, which every model has. */
+    readonly id: Field<T, number>;
+    /** Changes when an entity is created or deleted, which is when a list of them may have a different content. */
+    readonly revision = signal(0);
+    /**
+     * Counts the saves and deletes of entities of the model, for what the server works out from all of them and is
+     * fetched as one, as a document of settings. A list is fetched again on {@link revision}, not on this.
+     */
+    readonly writes = signal(0);
+    /**
+     * The models that the server adds rows to, removes rows from or changes rows of when one of this model is saved
+     * or deleted, as what stocks have when stock is moved. Lists of them are fetched again afterwards.
+     */
+    affectsListsOf: readonly { readonly revision: Signal<number> }[] = [];
+    readonly #entities = new Map<number, EntityObject>();
+    readonly #paths = new Map<string, Field>();
+    /** By kind and name: the kind of a value inside JSON is what the one who asks for the field says it is. */
+    readonly #pathsInsideJson = new Map<string, Field>();
+    readonly #Entity: new () => EntityObject;
+    #loading: { ids: Set<number>; done: Promise<void> } | undefined;
+    readonly #asked = new Map<number, Promise<void>>();
+
+    /** The fields are those of the entity: one that is missing, unknown or of another kind than its type is a compile error. */
+    constructor(name: string, path: string, fields: SpecsOf<T>) {
+        this.name = name;
+        this.path = path;
+        const model = this as Model;
+        this.fieldList = Object.entries({id: "number", ...fields} as Record<string, FieldSpec>)
+            .map(([fieldName, spec]) => new Field<T>(model, fieldName, spec));
+        this.fields = Object.fromEntries(this.fieldList.map(field => [field.name, field])) as FieldsOf<T>;
+        this.id = this.fieldList[0] as Field<T, number>;
+        this.#Entity = class extends EntityObject {
+        };
+        Object.defineProperty(this.#Entity.prototype, "$model", {value: model});
+        this.fieldList.filter(field => field.name !== "id").forEach(field =>
+            Object.defineProperty(this.#Entity.prototype, field.name, {
+                get(this: EntityObject) {
+                    return this.$read(field);
+                },
+                set(this: EntityObject, value: unknown) {
+                    this.$write(field, value);
+                },
+            }));
+        models.set(name, model);
+    }
+
+    static named(name: string): Model {
+        const model = models.get(name);
+        if (!model) {
+            throw new Error(`There is no model called ${name}`);
+        }
+        return model;
+    }
+
+    /**
+     * Runs before an entity of this model is saved, on its own or with its owner, for putting its values in order.
+     * A save may be of some fields only: the hook asks `saving` whether a field is sent, and has to add a field that
+     * it changes and that the save is not of, or exclude it. Changing such a field without saying so is an error.
+     */
+    beforeSave?(entity: T, saving: Saving<T>): void | Promise<void>;
+
+    /**
+     * The entities that the server changes when one of this model is saved or deleted, as a bill when it is paid.
+     * They are fetched again before the save or the delete is done.
+     */
+    affects?(entity: T): readonly (Ref<Entity> | null | undefined)[];
+
+    /**
+     * The field at a path that is written in the code, through references: `status.type`, or through a relation to
+     * many for the value of each (`ticketResources.resource`), which a filter compares with one. A path that does not
+     * exist is a compile error. For a name that comes from the settings, see {@link findField}.
+     */
+    fieldAt<Path extends string>(path: Path & ExistingPath<T, Path>): Field<T, PathValue<T, Path>> {
+        return this.#existing(path) as Field<T, PathValue<T, Path>>;
+    }
+
+    /**
+     * As {@link fieldAt} for several fields, as those of a form: `Menu.fieldsAt("name", "text", "role")`. A name or a
+     * path that does not exist is a compile error.
+     */
+    fieldsAt<Path extends string = never>(...paths: (FieldName<T> | (Path & ExistingPath<T, Path>))[]): Field<T>[] {
+        return paths.map(path => this.#existing(path));
+    }
+
+    #existing(path: string): Field<T> {
+        const field = this.findField(path);
+        if (!field) {
+            throw new Error(`${this.name} has no field ${path}`);
+        }
+        return field;
+    }
+
+    /**
+     * The field of a name that is not known until the program runs, as the columns that a list is set up with, or
+     * undefined when the model has no such field. Besides a field of the model it can be a dotted path: a value inside
+     * a JSON field (`extraFields.color`, of the given kind) or a field of an entity that this one refers to
+     * (`customer.name`). Where it refers to many, the path says which one, by its place (`children.0.customer`) or by
+     * its name (`ticketResources._site.resource`), or else the field has the value of each (`children.title`).
+     *
+     * A name gives the same field every time. Only a value inside JSON is of the kind that is asked for, as nothing
+     * else says what it is, so there the same name and kind give the same field: one that asks for a text does not
+     * decide what another that asks for a date gets.
+     */
+    findField(name: string, kind: FieldKind = "string"): Field<T> | undefined {
+        const known = (this.fields as Record<string, Field | undefined>)[name] ?? this.#paths.get(name)
+            ?? this.#pathsInsideJson.get(`${kind} ${name}`);
+        return (known ?? this.#pathNamed(name, kind)) as Field<T> | undefined;
+    }
+
+    /**
+     * As {@link findField} for several names that come from the settings. A name that the model has no field for is
+     * left out, so that a list or a form which is set up wrong still has the rest, and told to {@link onUnknownField}.
+     * Names that are written in the code go to {@link fieldsAt}, where a wrong one does not compile.
+     */
+    findFields(names: readonly string[]): Field<T>[] {
+        return names.flatMap(name => {
+            const field = this.findField(name);
+            if (!field) {
+                reportUnknownField(this as Model, name);
+            }
+            return field ?? [];
+        });
+    }
+
+    /**
+     * A field that the server does not have: what an entity has for it is worked out from the entity. The model has
+     * it under its name, for {@link findField}.
+     */
+    derive<Value>(name: string, spec: FieldSpec, get: (entity: T) => Value): Field<T, Value> {
+        const field = new Field<T, Value>(this as Model, name, spec, {get: get as (entity: unknown) => unknown});
+        this.#paths.set(name, field);
+        return field;
+    }
+
+    /**
+     * A field that the server filters and sorts the rows by but does not send with them, such as the year of the
+     * ticket that a row of a report comes from: `ge(Production.serverField("ticket.date", "date"), start)`. Its value
+     * cannot be read from an entity.
+     */
+    serverField<Kind extends FieldKind>(name: string, kind: Kind): Field<T, ValueOfKind<Kind> | null> {
+        const field = new Field<T, ValueOfKind<Kind> | null>(this as Model, name, kind, {
+            get: () => {
+                throw new Error(`${this.name}.${name} is only for filters and orders: the server does not send it`);
+            },
+        });
+        this.#paths.set(name, field);
+        return field;
+    }
+
+    /**
+     * A new entity that the server does not know yet. Its relations to many are empty lists, as their type has no
+     * room for a missing one, and a list that stays empty is not sent when the entity is saved.
+     */
+    create(values: Partial<T> = {}): T {
+        const entity = this.#entity(--lastTemporaryId);
+        entity.$isLoaded = true;
+        this.fieldList.filter(field => field.many).forEach(field => entity.$server[field.name] = []);
+        Object.assign(entity, values);
+        return entity as unknown as T;
+    }
+
+    /**
+     * A new entity with the values of another one, but for the fields that are named, which are left out of what it
+     * owns as well: `Bill.copy(bill, ["number"])`. What the entity owns is copied in the same way, as nothing has two
+     * owners, and what it refers to is the same for both.
+     */
+    copy(entity: T, except: readonly string[] = []): T {
+        const copied = (field: Field, value: unknown): unknown => {
+            if (!field.owned || value === null || value === undefined) {
+                return value;
+            }
+            const copyOf = (owned: Entity) => field.target.copy(owned, except);
+            return Array.isArray(value) ? value.map(copyOf) : copyOf(value as Entity);
+        };
+        return this.create(Object.fromEntries(this.fieldList
+            .filter(field => field !== this.id && !except.includes(field.name))
+            .map(field => [field.name, copied(field, field.get(entity))])) as Partial<T>);
+    }
+
+    /**
+     * The values of the fields of an entity as a plain object, without its id: for making another one like it
+     * (`create({...valuesOf(entity), name})`) or for an object that has some of its values replaced.
+     */
+    valuesOf(entity: T): Partial<T> {
+        return Object.fromEntries(this.fieldList.filter(field => field !== this.id)
+            .map(field => [field.name, field.get(entity)])) as Partial<T>;
+    }
+
+    /** Takes an entity as the server sent it, in full or as an id, and returns its one object. */
+    ingest(json: Json): T {
+        if (typeof json === "number") {
+            return this.#entity(json) as unknown as T;
+        }
+        const object = json as JsonObject;
+        const entity = typeof object.id === "number" ? this.#entity(object.id) : this.#entity(--lastTemporaryId);
+        entity.$apply(object);
+        return entity as unknown as T;
+    }
+
+    /** The entity with this id, if anything has mentioned it. */
+    peek(id: number): T | undefined {
+        return this.#entities.get(id) as T | undefined;
+    }
+
+    /** Asks the server for the entity, also when it is loaded already. */
+    async fetch(id: number): Promise<T> {
+        const askedAt = savesAnswered;
+        const response = await api.request<{ data: JsonObject }>("GET", `${this.path}/${id}`);
+        return takingIn(askedAt, () => this.ingest(response.data));
+    }
+
+    async list(options: ListOptions<T> = {}): Promise<Page<T>> {
+        const asked = options.aggregates ?? [];
+        const askedAt = savesAnswered;
+        const response = await api.request<{ data: Json[]; metadata: JsonObject }>("GET", options.path ?? this.path, {
+            query: options.query,
+            headers: {
+                ...narrowing(options),
+                "Max-Rows": options.maxRows,
+                "First-Row": options.firstRow,
+                "aggregations": asked.length > 0
+                    ? JSON.stringify(asked.map(({kind, field}) => ({
+                        aggregation: kind,
+                        field: field.name
+                    }))) : undefined,
+                ...options.headers,
+            },
+        });
+        const rows = takingIn(askedAt, () => batch(() => response.data.map(item => this.ingest(item))));
+        const results = (response.metadata.aggregations ?? []) as {
+            field: string;
+            aggregation: string;
+            result: Json
+        }[];
+        const aggregates = new Map(asked.flatMap(aggregate => {
+            const found = results.find(({
+                                            field,
+                                            aggregation
+                                        }) => field === aggregate.field.name && aggregation === aggregate.kind);
+            return found ? [[aggregate, Number(found.result)] as const] : [];
+        }));
+        return {
+            rows,
+            total: Number(response.metadata.totalCount ?? rows.length),
+            aggregates,
+            metadata: response.metadata
+        };
+    }
+
+    /** Every row that the options leave, not a page of them, as a file. */
+    export(options: ExportOptions<T>): Promise<Download> {
+        const {columns} = options;
+        // The server takes the titles apart at their commas
+        const titles = columns.flatMap(({title}) => title === undefined ? [] : [title.replaceAll(",", " ")]);
+        return api.download(this.path, MEDIA_TYPES[options.format], {
+            query: options.query,
+            headers: {
+                ...narrowing(options),
+                "Columns": columns.map(({field}) => field.name).join(","),
+                "Column-Names": titles.length === columns.length ? titles.join(",") : undefined,
+                "Summed-Columns": columns.filter(({summed}) => summed).map(({field}) => field.name).join(",") || undefined,
+            },
+        });
+    }
+
+    /**
+     * What another endpoint of the model says about the rows that the options leave, as `stats` of the bills says
+     * what they come to month by month.
+     */
+    report<R extends Json>(endpoint: string, options: Pick<ListOptions<T>, "filter" | "search" | "query"> = {}):
+        Promise<{ data: R; metadata: JsonObject }> {
+        return api.request("GET", `${this.path}/${endpoint}`, {query: options.query, headers: narrowing(options)});
+    }
+
+    /** The different values that a field has among the entities that the filter leaves, of the list at `path` if given. */
+    async distinct<V>(field: Field<T, V>, options: Pick<ListOptions, "filter" | "query" | "path"> = {}): Promise<V[]> {
+        const response = await api.request<{
+            data: V[]
+        }>("GET", `${options.path ?? this.path}/distinct/${field.name}`, {
+            query: options.query,
+            headers: {"Where": (options.filter ?? Filter.all).toString()},
+        });
+        return response.data;
+    }
+
+    /** Fetches a referenced entity. The references asked for in the same tick are fetched in one request. */
+    $fetchWithOthers(entity: EntityObject): Promise<void> {
+        // One that is on its way is not asked for again, and neither is one that the server did not have
+        const asked = this.#asked.get(entity.id);
+        if (asked) {
+            return asked;
+        }
+        if (!this.#loading) {
+            const ids = new Set<number>();
+            const done = Promise.resolve().then(async () => {
+                this.#loading = undefined;
+                try {
+                    await this.list({filter: idIn([...ids]), maxRows: ids.size});
+                } catch (error) {
+                    ids.forEach(id => this.#asked.delete(id));
+                    throw error;
+                }
+                [...ids].filter(id => this.#entities.get(id)?.$isLoaded).forEach(id => this.#asked.delete(id));
+            });
+            this.#loading = {ids, done};
+        }
+        this.#loading.ids.add(entity.id);
+        this.#asked.set(entity.id, this.#loading.done);
+        return this.#loading.done;
+    }
+
+    /** `sent` has the changes that the save sent, of the entity and of the children it owns. */
+    $applySaved(entity: EntityObject, json: JsonObject, sent: ReadonlyMap<EntityObject, Record<string, unknown>> = new Map()): void {
+        try {
+            batch(() => {
+                const wasNew = entity.isNew;
+                this.#keep(entity, json, sent);
+                savesAnswered++;
+                [entity, ...sent.keys()].forEach(written => written.$savedAt = savesAnswered);
+                sent.forEach((changes, changed) => changed.$settle(changes));
+                entity.$apply(json);
+                if (wasNew) {
+                    this.revision.update(count => count + 1);
+                }
+            });
+        } catch (error) {
+            // The server has saved: an effect that fails on the saved values does not make the save a failed one
+            console.error(error);
+        }
+    }
+
+    /** Makes the field at a dotted path, and keeps it for the next one who asks. */
+    #pathNamed(name: string, kind: FieldKind): Field | undefined {
+        const fields = this.fields as Record<string, Field | undefined>;
+        const [head = "", ...keys] = name.split(".");
+        const holder = fields[head];
+        if (!holder || keys.length === 0 || !(holder.isRelation || holder.kind === "json")) {
+            return undefined;
+        }
+        const pick = holder.many && /^(\d+|_.+)$/.test(keys[0] ?? "") ? keys.shift() : undefined;
+        const rest = keys.join(".");
+        const inner = holder.isRelation && rest ? holder.target.findField(rest, kind) : undefined;
+        if (holder.isRelation && rest && !inner) {
+            return undefined;
+        }
+        const each = holder.many && pick === undefined;
+        const spec = specAtPath(holder, inner, kind, each);
+        const referred = (entity: unknown) =>
+            (holder.many ? picked(holder.get(entity) as Values[], pick) : holder.get(entity)) as Found;
+        const field: Field = holder.isRelation
+            ? new Field(this as Model, name, spec, behindReference(referred, inner, holder.owned && !each),
+                [holder.name, ...inner?.names ?? []])
+            : new Field(this as Model, name, spec, insideJson(holder, keys, () => field), [holder.name, keys[0]!]);
+        if (inner && !each) {
+            field.through = throughReference(holder, inner, referred as (entity: unknown) => Entity | null);
+        }
+        const endsInsideJson = inner ? holder.target.#pathsInsideJson.get(`${kind} ${rest}`) === inner : !holder.isRelation;
+        if (endsInsideJson) {
+            this.#pathsInsideJson.set(`${kind} ${name}`, field);
+        } else {
+            this.#paths.set(name, field);
+        }
+        return field;
+    }
+
+    /**
+     * Gives a saved entity the id of the server, and so the new children that were sent with it: they stay the
+     * objects that the page works with, and keep what was changed in them while the save was on its way. The server
+     * makes the new children in the order they were sent, so the ones it tells of for the first time are those, by
+     * rising id.
+     */
+    #keep(entity: EntityObject, json: JsonObject, sent: ReadonlyMap<EntityObject, unknown>): void {
+        if (typeof json.id === "number" && json.id !== entity.id) {
+            this.#entities.delete(entity.id);
+            entity.$server.id = json.id;
+            this.#entities.set(json.id, entity);
+            entity.$changed(["id"]);
+        }
+        this.fieldList.filter(field => field.owned && field.name in json).forEach(field => {
+            const target = field.target as Model;
+            const created = entity.$ownedChildren(field).filter(child => child.isNew && sent.has(child));
+            const arrived = [json[field.name]].flat()
+                .filter((item): item is JsonObject & { id: number } => typeof item === "object" && item !== null
+                    && typeof (item as JsonObject).id === "number" && !target.peek((item as JsonObject).id as number))
+                .sort((one, other) => one.id - other.id);
+            if (created.length === arrived.length) {
+                created.forEach((child, index) => target.#keep(child, arrived[index]!, sent));
+            }
+        });
+    }
+
+    #entity(id: number): EntityObject {
+        let entity = this.#entities.get(id);
+        if (!entity) {
+            entity = new this.#Entity();
+            entity.$server.id = id;
+            this.#entities.set(id, entity);
+        }
+        return entity;
+    }
+}

@@ -1,0 +1,215 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {batch, computed, effect, signal, untracked} from "../src/core/signals.ts";
+
+test("an effect runs again when a signal it read changes", () => {
+    const name = signal("a");
+    const seen: string[] = [];
+    effect(() => void seen.push(name.value));
+    name.value = "b";
+    name.value = "b";
+    assert.deepEqual(seen, ["a", "b"]);
+});
+
+test("a computed value is only calculated when read and after a change", () => {
+    const price = signal(10);
+    let calculations = 0;
+    const withVat = computed(() => {
+        calculations++;
+        return price.value * 1.25;
+    });
+    assert.equal(calculations, 0);
+    assert.equal(withVat.value, 12.5);
+    assert.equal(withVat.value, 12.5);
+    assert.equal(calculations, 1);
+    price.value = 20;
+    assert.equal(withVat.value, 25);
+    assert.equal(calculations, 2);
+});
+
+test("an effect does not run again when what it read came out the same", () => {
+    const price = signal(10);
+    const isCostly = computed(() => price.value > 100);
+    const isVeryCostly = computed(() => isCostly.value && price.value > 1000);
+    const seen: boolean[] = [];
+    effect(() => {
+        seen.push(isVeryCostly.value);
+    });
+    price.value = 20;
+    batch(() => {
+        price.value = 2000;
+        price.value = 20;
+    });
+    assert.deepEqual(seen, [false]);
+    price.value = 2000;
+    assert.deepEqual(seen, [false, true]);
+});
+
+test("an effect that catches up at once sees the new value of a computed value it read after the signal", () => {
+    const price = signal(0);
+    const doubled = computed(() => price.value * 2);
+    const seen: number[] = [];
+    effect(() => {
+        seen.push(price.value + doubled.value);
+    }, catchUp => catchUp());
+    price.value = 1;
+    assert.equal(seen.at(-1), 3);
+});
+
+test("a computed value that nothing reads is let go of by what it read", () => {
+    const price = signal(10);
+    const doubled = computed(() => price.value * 2);
+    const reader = effect(() => doubled.value);
+    assert.equal(price.subscribers.size, 1);
+    reader.dispose();
+    price.value = 20;
+    assert.equal(price.subscribers.size, 0);
+    assert.equal(doubled.value, 40);
+});
+
+test("effects that keep changing what they read are stopped", () => {
+    const count = signal(0);
+    assert.throws(() => effect(() => count.value = count.value + 1), /Effects keep changing/);
+});
+
+test("an effect behind a computed value sees a consistent state once per batch", () => {
+    const first = signal("Ada");
+    const last = signal("Lovelace");
+    const full = computed(() => `${first.value} ${last.value}`);
+    const seen: string[] = [];
+    effect(() => void seen.push(full.value));
+    batch(() => {
+        first.value = "Grace";
+        last.value = "Hopper";
+    });
+    assert.deepEqual(seen, ["Ada Lovelace", "Grace Hopper"]);
+});
+
+test("an effect stops depending on what it no longer reads", () => {
+    const showDetails = signal(true);
+    const details = signal("x");
+    let runs = 0;
+    effect(() => {
+        runs++;
+        return showDetails.value ? void details.value : undefined;
+    });
+    showDetails.value = false;
+    details.value = "y";
+    assert.equal(runs, 2);
+});
+
+test("untracked reads do not create a dependency", () => {
+    const tracked = signal(1);
+    const ignored = signal(1);
+    let runs = 0;
+    effect(() => {
+        runs++;
+        void tracked.value;
+        untracked(() => ignored.value);
+    });
+    ignored.value = 2;
+    assert.equal(runs, 1);
+});
+
+test("the cleanup of an effect runs before the next run and on dispose", () => {
+    const value = signal(1);
+    const log: string[] = [];
+    const handle = effect(() => {
+        const current = value.value;
+        log.push(`run ${current}`);
+        return () => log.push(`cleanup ${current}`);
+    });
+    value.value = 2;
+    handle.dispose();
+    value.value = 3;
+    assert.deepEqual(log, ["run 1", "cleanup 1", "run 2", "cleanup 2"]);
+});
+
+test("a paused effect runs once on resume, and only if something changed", () => {
+    const value = signal(1);
+    let runs = 0;
+    const handle = effect(() => {
+        runs++;
+        void value.value;
+    });
+    handle.pause();
+    value.value = 2;
+    value.value = 3;
+    assert.equal(runs, 1);
+    handle.resume();
+    assert.equal(runs, 2);
+    handle.pause();
+    handle.resume();
+    assert.equal(runs, 2);
+});
+
+test("an effect that changes a signal makes dependent effects run after it", () => {
+    const source = signal(1);
+    const doubled = signal(0);
+    const seen: number[] = [];
+    effect(() => {
+        doubled.value = source.value * 2;
+    });
+    effect(() => void seen.push(doubled.value));
+    source.value = 5;
+    assert.deepEqual(seen, [2, 10]);
+});
+
+test("a scheduled effect catches up once, when its schedule says so", () => {
+    const name = signal("a");
+    const seen: string[] = [];
+    let catchUp = () => {};
+    let scheduled = 0;
+    effect(() => void seen.push(name.value), run => {
+        scheduled++;
+        catchUp = run;
+    });
+    name.value = "b";
+    name.value = "c";
+    assert.deepEqual(seen, ["a"]);
+    assert.equal(scheduled, 2);
+    catchUp();
+    catchUp();
+    assert.deepEqual(seen, ["a", "c"]);
+});
+
+test("a paused scheduled effect waits until it is resumed", () => {
+    const name = signal("a");
+    const seen: string[] = [];
+    let catchUp = () => {};
+    const scheduled = effect(() => void seen.push(name.value), run => catchUp = run);
+    name.value = "b";
+    scheduled.pause();
+    catchUp();
+    assert.deepEqual(seen, ["a"]);
+    scheduled.resume();
+    assert.deepEqual(seen, ["a", "b"]);
+});
+
+test("an effect that fails does not keep the others from running", () => {
+    const name = signal("a");
+    const seen: string[] = [];
+    effect(() => {
+        if (name.value === "b") {
+            throw new Error("broken");
+        }
+    });
+    effect(() => void seen.push(name.value));
+    assert.throws(() => name.value = "b", /broken/);
+    assert.deepEqual(seen, ["a", "b"]);
+    name.value = "c";
+    assert.deepEqual(seen, ["a", "b", "c"]);
+});
+
+test("when several effects fail, what is thrown tells the first failure", () => {
+    const name = signal("a");
+    const failing = (problem: string) => effect(() => {
+        if (name.value === "b") {
+            throw new Error(problem);
+        }
+    });
+    failing("first is broken");
+    failing("second is broken");
+    assert.throws(() => name.value = "b", (thrown: AggregateError) =>
+        thrown.message === "2 effects failed, the first with: first is broken" && thrown.errors.length === 2);
+});

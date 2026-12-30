@@ -1,0 +1,68 @@
+/**
+ * Views for the test of `checkReads`, which reads them and never runs them. A line that ends in `// unfollowed` has a
+ * read that the check has to report, and no other line has one.
+ */
+import {computed, once, signal} from "juis/core";
+import type {Entity} from "juis/data";
+import {type Component, each, h, keyed} from "juis/ui";
+import {building} from "../../src/core/signals.ts";
+
+interface Note extends Entity {
+    text: string;
+}
+
+interface CardOptions {
+    title: () => string;
+    onclick?: () => void;
+}
+
+declare const note: Note;
+const name = signal("a");
+const names = signal(["a"]);
+
+const titled = (title: string): Component => h("h1", title);
+const greeting = (): string => `Hello ${name.value}`; // unfollowed
+const card = (options: CardOptions): Component => h("div", {onclick: options.onclick}, options.title());
+const shown = (title: () => string): Component => h("div", () => title());
+
+interface Tab {
+    view: () => Component;
+}
+
+const tabbed = (tabs: readonly Tab[]): Component => h("div", keyed(() => name.value, () => h("div", ...tabs.map(tab => tab.view()))));
+const tabbedOf = <T extends Entity>(entity: T, tabs: (entity: T) => readonly Tab[]): Component =>
+    tabbed(once(() => tabs(entity)));
+const opened = (load: () => Promise<{ default: () => Component }>): Promise<Component> =>
+    load().then(module => building(() => module.default()));
+
+export const followed = [
+    building(() => h("p", () => name.value)),
+    building(() => h("p", {title: () => note.text})),
+    building(() => h("p", once(() => name.value + note.text))),
+    building(() => {
+        const length = computed(() => name.value.length);
+        return h("p", () => length.value.toString());
+    }),
+    building(() => h("ul", each(() => names.value, item => h("li", item)))),
+    building(() => shown(() => name.value)),
+    building(() => card({title: () => "fixed", onclick: () => console.log(name.value, note.text)})),
+    building(() => h("p", () => greeting())),
+];
+
+export const unfollowed = [
+    building(() => h("p", name.value)), // unfollowed
+    building(() => h("p", note.text)), // unfollowed
+    building(() => titled(greeting())),
+    // The read in the greeting is reached from this build too, and its finding names both
+    building(() => h("div", titled(greeting()))),
+    building(() => h("ul", each(() => names.value, item => h("li", item + name.value.length)))), // unfollowed
+    building(() => h("div", keyed(() => name.value, () => h("p", names.value.join())))), // unfollowed
+    building(() => card({title: () => note.id + name.value})), // unfollowed
+    // What is settled at once may make a view later, which is a build again
+    building(() => tabbed(once(() => [{view: () => h("p", note.text + name.value)}]))), // unfollowed
+    opened(() => import("./pages.ts").then(pages => ({default: pages.listed}))),
+    building(() => tabbedOf(note, entity => {
+        const text = entity.text;
+        return [{view: () => h("p", text)}, ...(text ? [{view: () => h("p", entity.text + names.value.length)}] : [])]; // unfollowed
+    })),
+];
