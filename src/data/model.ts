@@ -525,7 +525,7 @@ export class EntityObject implements Entity {
     $changes: Record<string, unknown> = {};
     $files: Record<string, File> = {};
     $isLoaded = false;
-    /** The last save or delete of this entity that was asked for, while it is on its way. See {@link $inTurn}. */
+    /** The last save or delete of this entity or of its owner, while it is on its way. See {@link $inTurn}. */
     $writing: Promise<unknown> | undefined;
     /** Set once the server has deleted it here, after which there is nothing left to save. */
     $isDeleted = false;
@@ -610,16 +610,17 @@ export class EntityObject implements Entity {
 
     /**
      * Saves and deletes of one entity reach the server one after another, in the order they were asked for: `write`
-     * runs at once when no other is on its way, and `afterOthers` once the one before it has been answered.
+     * runs at once when no other is on its way, and `afterOthers` once those before it have been answered. A write
+     * of an entity is one of everything it owns too, as its request has them in it: it waits for theirs, and theirs
+     * wait for it.
      */
     $inTurn<Result>(write: () => Promise<Result>, afterOthers: () => Promise<Result> = write): Promise<Result> {
-        const writing: Promise<Result> = (this.$writing ? this.$writing.then(afterOthers, afterOthers) : write())
-            .finally(() => {
-                if (this.$writing === writing) {
-                    this.$writing = undefined;
-                }
-            });
-        this.$writing = writing;
+        const written = this.$withOwned();
+        const before = [...new Set(written.flatMap(entity => entity.$writing ?? []))];
+        const writing: Promise<Result> = (before.length > 0 ? Promise.allSettled(before).then(afterOthers) : write())
+            .finally(() => written.filter(entity => entity.$writing === writing)
+                .forEach(entity => entity.$writing = undefined));
+        written.forEach(entity => entity.$writing = writing);
         return writing;
     }
 

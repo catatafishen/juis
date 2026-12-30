@@ -1077,6 +1077,40 @@ test("a delete waits for the save that is on its way, and a deleted entity is no
     await assert.rejects(Contact.create({name: "Unsaved"}).delete(), /is new, so the server has nothing to delete/);
 });
 
+test("a delete of an owned entity and a save of its owner wait for each other", async () => {
+    const bill = Bill.ingest({id: 960, number: 1, items: [{id: 961, text: "One"}, {id: 962, text: "Two"}]});
+    const [one, two] = bill.items;
+    const answers: ((response: Response) => void)[] = [];
+    const methods: string[] = [];
+    globalThis.fetch = (_url, init) => {
+        methods.push(init!.method!);
+        return new Promise(resolve => answers.push(resolve));
+    };
+    const answer = async (data: Json) => {
+        answers.shift()!(new Response(JSON.stringify({data})));
+        await tick();
+    };
+    one!.text = "One, changed";
+    const saving = one!.save({throughOwner: bill});
+    const deleting = one!.delete();
+    await tick();
+    assert.deepEqual(methods, ["PATCH"]);
+    await answer({id: 960, items: [{id: 961, text: "One, changed"}, 962]});
+    assert.deepEqual(methods, ["PATCH", "DELETE"]);
+
+    bill.number = 2;
+    const savingBill = bill.save();
+    const deletingOther = two!.delete();
+    await tick();
+    assert.deepEqual(methods, ["PATCH", "DELETE"]);
+    await answer({});
+    assert.deepEqual(methods, ["PATCH", "DELETE", "PATCH"]);
+    await answer({id: 960, number: 2, items: [962]});
+    assert.deepEqual(methods, ["PATCH", "DELETE", "PATCH", "DELETE"]);
+    await answer({});
+    await Promise.all([saving, deleting, savingBill, deletingOther]);
+});
+
 test("reverting drops a chosen file", () => {
     interface Letterhead extends Entity {
         logo: string | null;
