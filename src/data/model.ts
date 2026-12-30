@@ -641,17 +641,20 @@ export class EntityObject implements Entity {
         // What is changed while the request is on its way is not in it, and stays a change after it
         const sent = new Map<EntityObject, Record<string, unknown>>();
         const body = {...this.$patch(scopes, sent), ...more};
+        const files = Object.entries(this.$files)
+            .filter(([name]) => scope.has(this.$model.findField(name)?.names ?? [name]));
         const response = this.isNew
             ? await api.request<{ data: JsonObject }>("POST", createAt ?? path, {body})
             : await api.request<{ data: JsonObject }>("PATCH", `${path}/${this.id}`, {body: {id: this.id, ...body}});
         this.$model.$applySaved(this, response.data, sent);
-        const files = Object.entries(this.$files)
-            .filter(([name]) => scope.has(this.$model.findField(name)?.names ?? [name]));
         // One after another, as the server saves the entity with each file
         await files.reduce((previous, [name, file]) => previous
             .then(() => api.upload<{ data: JsonObject }>(`${path}/${this.id}/${name}`, file))
             .then(uploaded => {
-                delete this.$files[name];
+                // Another file that was chosen on the way stays chosen, for the next save
+                if (this.$files[name] === file) {
+                    delete this.$files[name];
+                }
                 this.$model.$applySaved(this, uploaded.data);
             }), Promise.resolve());
         this.$model.writes.update(count => count + 1);

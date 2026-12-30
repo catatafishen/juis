@@ -1111,6 +1111,49 @@ test("a delete of an owned entity and a save of its owner wait for each other", 
     await Promise.all([saving, deleting, savingBill, deletingOther]);
 });
 
+test("a file that is chosen while a save is on its way is left for the next save", async () => {
+    interface Letterhead extends Entity {
+        name: string | null;
+        logo: string | null;
+    }
+
+    const Letterhead = new Model<Letterhead>("LateLetterhead", "late-letterheads", {name: "string", logo: "string"});
+    const letterhead = Letterhead.ingest({id: 9, name: "Old", logo: null});
+    const logo = Letterhead.fields.logo;
+    const [first, second] = [new File(["a"], "a.png"), new File(["b"], "b.png")];
+    const uploaded: FormDataEntryValue[] = [];
+    const answers: (() => void)[] = [];
+    globalThis.fetch = (_url, init) => {
+        if (init!.body instanceof FormData) {
+            uploaded.push(init!.body.get("file")!);
+        }
+        return new Promise(resolve => answers.push(() => resolve(new Response(JSON.stringify({data: {id: 9}})))));
+    };
+    const answer = async () => {
+        answers.shift()!();
+        await tick();
+    };
+
+    letterhead.name = "New";
+    const savingName = letterhead.save();
+    await tick();
+    letterhead.chooseFile(logo, first);
+    await answer();
+    await savingName;
+    assert.deepEqual(uploaded, []);
+    assert.equal(letterhead.chosenFile(logo), first);
+
+    const savingFile = letterhead.save();
+    await tick();
+    letterhead.chooseFile(logo, second);
+    await answer();
+    await answer();
+    await savingFile;
+    assert.deepEqual(uploaded, [first]);
+    assert.equal(letterhead.chosenFile(logo), second);
+    assert.ok(letterhead.isDirty);
+});
+
 test("reverting drops a chosen file", () => {
     interface Letterhead extends Entity {
         logo: string | null;

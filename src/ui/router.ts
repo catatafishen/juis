@@ -7,12 +7,16 @@ let basePath = "";
 
 const withoutBase = (path: string) => path.startsWith(basePath) ? path.slice(basePath.length) || "/" : path;
 
-/** Follows the address bar. `base` is the prefix the application is served under, such as `/next`. */
+const followAddress = () => currentPath.value = withoutBase(location.pathname);
+
+/**
+ * Follows the address bar. `base` is the prefix the application is served under, such as `/next`. Calling it again
+ * changes the prefix and listens no second time: a listener that is already added is not added again.
+ */
 export function startRouting(base = ""): void {
     basePath = base;
-    const follow = () => currentPath.value = withoutBase(location.pathname);
-    addEventListener("popstate", follow);
-    follow();
+    addEventListener("popstate", followAddress);
+    followAddress();
 }
 
 export function navigate(path: string, options: { replace?: boolean } = {}): void {

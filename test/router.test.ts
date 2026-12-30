@@ -44,6 +44,15 @@ test("the view of the first matching route is shown and gets the parameters of i
     assert.equal(view.el.textContent, "stock main-hall at /stocks/main-hall");
 });
 
+test("routing that is started again listens to the address bar once", () => {
+    const listeners = new Set<unknown>();
+    Object.assign(globalThis, {addEventListener: (_type: string, listener: unknown) => listeners.add(listener)});
+    startRouting();
+    startRouting();
+    assert.equal(listeners.size, 1);
+    Object.assign(globalThis, {addEventListener: () => undefined});
+});
+
 test("a view is kept, so going back shows the same component", () => {
     const view = Component.mount(h("div", router([
         route("/a", () => h("input")),

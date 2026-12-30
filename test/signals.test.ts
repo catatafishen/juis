@@ -212,6 +212,14 @@ test("an effect that fails the first time it runs is ended, as nobody gets it to
     assert.deepEqual(seen, ["a"]);
 });
 
+test("an effect that is ended twice cleans up once", () => {
+    let cleanups = 0;
+    const counting = effect(() => () => cleanups++);
+    counting.dispose();
+    counting.dispose();
+    assert.equal(cleanups, 1);
+});
+
 test("when several effects fail, what is thrown tells the first failure", () => {
     const name = signal("a");
     const failing = (problem: string) => effect(() => {

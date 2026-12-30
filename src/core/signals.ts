@@ -261,7 +261,9 @@ export class Effect implements Subscriber {
     dispose(): void {
         this.#disposed = true;
         pendingEffects.delete(this);
-        this.#cleanup?.();
+        const cleanup = this.#cleanup;
+        this.#cleanup = undefined;
+        cleanup?.();
         unsubscribe(this);
     }
 }
