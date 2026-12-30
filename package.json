@@ -1,6 +1,6 @@
 {
   "name": "juis",
-  "version": "2.0.0-alpha.0",
+  "version": "2.0.0-alpha.1",
   "description": "A small typed toolkit for model-driven web applications: signals, components, routing and a REST data layer",
   "license": "MIT",
   "repository": "github:catatafishen/juis",
@@ -45,7 +45,7 @@
     "build": "tsc -p tsconfig.build.json",
     "check": "tsc -p tsconfig.json",
     "test": "node --test \"test/*.test.ts\"",
-    "prepare": "npm run build"
+    "prepack": "npm run build"
   },
   "peerDependencies": {
     "typescript": ">=7"

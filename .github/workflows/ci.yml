@@ -18,10 +18,10 @@ jobs:
         with:
           node-version: '26.15.1'
           cache: npm
-      # Builds dist as well, through the prepare script
       - run: npm ci
       - run: npm run check
       - run: npm test
+      - run: npm run build
 
   # A tag v<version> publishes the packed package as a file of a GitHub release, which an application installs by
   # its address

@@ -18,8 +18,11 @@ Until it is on npm, install the built package of a [release](https://github.com/
 its address:
 
 ```sh
-npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.0/juis-2.0.0-alpha.0.tgz
+npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.1/juis-2.0.0-alpha.1.tgz
 ```
+
+npm 12 fetches from an address outside the registry only where a project asks for it: put `allow-remote=root` in
+the `.npmrc` of the application.
 
 The package ships built JavaScript with type declarations and source maps. There are five entry points and nothing
 else can be imported:
@@ -309,10 +312,10 @@ agent (for Claude Code, `.claude/skills/juis`).
 Node 24 or later, which runs the TypeScript sources as they are.
 
 ```sh
-npm install      # also builds dist
+npm install
 npm run check    # type check
 npm test         # the tests, on Node's test runner
-npm run build    # dist: .js, .d.ts and source maps
+npm run build    # dist: .js, .d.ts and source maps, also made by npm pack
 ```
 
 CI runs the check and the tests on every push and pull request. A release is a tag: set the version in
