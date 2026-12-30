@@ -18,7 +18,7 @@ Until it is on npm, install the built package of a [release](https://github.com/
 its address:
 
 ```sh
-npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.4/juis-2.0.0-alpha.4.tgz
+npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.5/juis-2.0.0-alpha.5.tgz
 ```
 
 npm 12 fetches from an address outside the registry only where a project asks for it: put `allow-remote=root` in
@@ -185,6 +185,17 @@ function unpaidBills(since: Date): Component {
         h("li", () => `${bill.number}: ${bill.contact?.loaded?.name ?? "…"}`)));
     return list;
 }
+```
+
+Nobody waits for the list of a `Query` or for an entity that `ref.loaded` has fetched, so nobody is there to catch
+it when the request fails. Such a failure goes to one place that the application sets once, to tell the user and
+to report it. Until it is set, the failure is written to the console. A query also has it in `query.error`, for a
+view that shows it in place. A save is different: `entity.save()` gives a promise that the caller handles.
+
+```ts
+import {onLoadFailure} from "juis/data";
+
+onLoadFailure((error, what) => showNotice(`Could not load ${what}`, error));
 ```
 
 `Action` is for what the user starts and that may take a while or fail: it has `busy` and `problem` as signals,

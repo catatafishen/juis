@@ -33,7 +33,9 @@ sources under `node_modules/juis/src` are documented and are the reference.
    between components that already exist. `keyed`, `each` and the options of a `Query` take a function only; an
    attribute, a label or the address of a `link` takes a plain value or a function (`Reactive<T>`).
 7. **A `Query` takes its owner**, the component that shows the list: `new Query(Model, () => options, owner)`.
-   `Query.fetchedByCaller(…)` is only for a caller that calls `fetch()` in an effect of its own.
+   `Query.fetchedByCaller(…)` is only for a caller that calls `fetch()` in an effect of its own. A fetch of a
+   query or of `ref.loaded` that fails goes to `onLoadFailure`, which the application sets once: a view does not
+   pass `query.error` on to a notice, and reads it only to show the failure in place.
 8. **Field names written in code go through the compiler**: `Model.fields.name`, `Model.fieldAt("a.b")`,
    `Model.fieldsAt("a", "b.c")`, and the type `FieldName<T>` for a parameter that takes names. Only names that
    come from configuration go to `findField`/`findFields`.

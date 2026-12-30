@@ -2,8 +2,9 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {effect, onMisuse, signal} from "../src/core/signals.ts";
 import {language, lexicon} from "../src/i18n/i18n.ts";
-import {asc, count, type Entity, Model, type Order} from "../src/data/model.ts";
+import {asc, count, type Entity, Model, onLoadFailure, type Order, type Ref} from "../src/data/model.ts";
 import {Query} from "../src/data/query.ts";
+import {ApiError} from "../src/data/api.ts";
 
 const t = lexicon({
     en_US: {edit: "Edit", editorCard: {submit: "Save"}, rows: "Export ${count|numberFormat} rows of ${list.name}"},
@@ -124,6 +125,28 @@ test("an answer that arrives after the options are gone is dropped, and the quer
     answer(new Response(JSON.stringify({data: [{id: 9, name: "Late"}], metadata: {totalCount: 1}})));
     await tick();
     assert.deepEqual(query.rows.value, []);
+});
+
+test("a load that fails with nobody waiting for it is told to the application, once for each request", async () => {
+    interface Shelf extends Entity {
+        stock: Ref<Stock> | null;
+    }
+
+    const Shelf = new Model<Shelf>("Shelf", "shelves", {stock: {to: "Stock"}});
+    const failures: string[] = [];
+    onLoadFailure((error, what) => failures.push(`${what}: ${error instanceof ApiError ? error.status : "?"}`));
+    globalThis.fetch = () => Promise.resolve(new Response("{}", {status: 500}));
+    const query = new Query(Stock, () => ({}), {effect});
+    await tick();
+    assert.ok(query.error.value instanceof ApiError);
+    assert.deepEqual(failures, ["the list of Stock: 500"]);
+
+    const shelves = [{id: 1, stock: 71}, {id: 2, stock: 72}].map(json => Shelf.ingest(json));
+    const reading = effect(() => shelves.map(shelf => shelf.stock?.loaded?.name));
+    await tick();
+    assert.deepEqual(failures, ["the list of Stock: 500", "Stock 71: 500"]);
+    reading.dispose();
+    onLoadFailure((error, what) => console.error(`Could not load ${what}`, error));
 });
 
 test("a list is fetched from the path it is given instead of the one of the model", async () => {

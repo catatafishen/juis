@@ -6,7 +6,7 @@ export {
 } from "./data/filter.ts";
 export type {Operand} from "./data/filter.ts";
 export {
-    api, asc, count, desc, EntityObject, Field, loadAndRead, Model, onUnknownField, readsUnsaved, sum,
+    api, asc, count, desc, EntityObject, Field, loadAndRead, Model, onLoadFailure, onUnknownField, readsUnsaved, sum,
 } from "./data/model.ts";
 export type {
     Aggregate, Entity, ExportColumn, ExportFormat, ExportOptions, FieldKind, FieldName, FieldSpec, ListOptions, Order, Page, PathValue,

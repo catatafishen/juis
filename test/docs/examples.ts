@@ -6,7 +6,7 @@ import {Action, computed, eventType, onMisuse, once, signal} from "../../src/cor
 import {
     Component, currentPath, each, h, keyed, lazyRoute, link, route, type RouteContext, router, startRouting,
 } from "../../src/ui.ts";
-import {api, asc, type Entity, eq, every, ge, Model, Query, type Ref} from "../../src/data.ts";
+import {api, asc, type Entity, eq, every, ge, Model, onLoadFailure, Query, type Ref} from "../../src/data.ts";
 import {cellOf, labelOf, present} from "../../src/present.ts";
 import {language, lexicon} from "../../src/i18n.ts";
 
@@ -140,3 +140,7 @@ Component.mount(app, document.body);
 app.on(billOpened, bill => console.log(bill));
 
 onMisuse(problem => console.error(problem));
+
+declare function showNotice(text: string, error: unknown): void;
+
+onLoadFailure((error, what) => showNotice(`Could not load ${what}`, error));

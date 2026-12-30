@@ -1,11 +1,12 @@
 import {batch, isTracking, misuse, signal} from "../core/signals.ts";
-import type {Entity, ListOptions, Model, Page} from "./model.ts";
+import {type Entity, type ListOptions, loadFailed, type Model, type Page} from "./model.ts";
 
 /**
  * A list of entities that follows its options. It fetches again when the options change and when an entity of the
  * model is created or deleted, with aggregates also when one is changed, and an answer that a newer request has
- * overtaken is dropped. It is an effect that fetches again: the one of the owner, or one of the caller around
- * {@link fetch} for a query made with {@link fetchedByCaller}.
+ * overtaken is dropped. A fetch that fails is in {@link error} and is told to what `onLoadFailure` was given, so a
+ * view shows it only where it has something of its own to show. It is an effect that fetches again: the one of the
+ * owner, or one of the caller around {@link fetch} for a query made with {@link fetchedByCaller}.
  */
 export class Query<T extends Entity> {
     readonly rows = signal<readonly T[]>([]);
@@ -61,10 +62,15 @@ export class Query<T extends Entity> {
             this.aggregates.value = page.aggregates;
             this.error.value = undefined;
             this.loading.value = false;
-        }), error => isLatest() && batch(() => {
-            this.error.value = error;
-            this.loading.value = false;
-        }));
+        }), (error: unknown) => {
+            if (isLatest()) {
+                batch(() => {
+                    this.error.value = error;
+                    this.loading.value = false;
+                });
+                loadFailed(error, `the list of ${this.#model.name}`);
+            }
+        });
     }
 
     /** Has the effect that fetches the list fetch it again. */
