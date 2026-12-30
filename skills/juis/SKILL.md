@@ -57,6 +57,7 @@ sources under `node_modules/juis/src` are documented and are the reference.
 | a field is shown under its name                  | Rule 9: give it a label; `isLabelled(field)` for fields from configuration |
 | a phrase is missing in a language                | Rule 10                                                                    |
 | a destroyed component cannot be added            | A function child destroyed what it made. Use `keyed`/`each` (rule 6)       |
+| an entity is not loaded, and `loaded` was read   | The code runs once: `await ref.loadIfNeeded()` or `await loadAndRead(…)`   |
 
 ## Recipes
 
@@ -83,10 +84,22 @@ const query = new Query(Contact, () => ({
 list.add(each(() => query.rows.value, contact => h("li", () => contact.name)));
 ```
 
-A referenced entity that may not be loaded:
+A referenced entity that may not be loaded, where the reader runs again (a function child, a cell, an effect):
 
 ```ts
 h("td", () => bill.contact?.loaded?.name ?? "")
+```
+
+The same in code that runs once, as a click: `loaded` throws there, since nothing would read it again.
+`loadIfNeeded()` gives one entity, and `loadAndRead` reads through several references and waits for each:
+
+```ts
+async function customerOf(bill: Bill): Promise<string> {
+    const contact = await bill.contact?.loadIfNeeded();
+    return contact?.name ?? "";
+}
+
+const customerName = (bill: Bill) => loadAndRead(() => bill.contact?.loaded?.name ?? "");
 ```
 
 A new entity, saved, changed and deleted. `save()` creates it the first time and changes it after that, the writes

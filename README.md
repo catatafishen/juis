@@ -163,8 +163,20 @@ In an application of any size, generate these declarations from the entities of 
   is written in the code is checked by the compiler (`Bill.fieldAt("contact.name")`, `Bill.fieldsAt("number",
   "date")`); a name that comes from configuration goes to `findField`/`findFields`, which leave out what the model
   does not have.
-- **`Ref<T>`** is a reference that may not be loaded. `ref.loaded` gives the entity or `undefined`, has it fetched,
-  and runs the reader again when it arrives. References that are asked for together are fetched together.
+- **`Ref<T>`** is a reference that may not be loaded. There are three ways to get what it refers to, by where the
+  code runs:
+
+  | Where                                                            | Write                                                 |
+  |------------------------------------------------------------------|-------------------------------------------------------|
+  | Where the reader runs again: a function child, a cell, an effect | `bill.contact?.loaded?.name ?? "…"`                   |
+  | Code that runs once, as a click, and needs one entity            | `await bill.contact?.loadIfNeeded()`                  |
+  | Code that runs once and reads through several references         | `await loadAndRead(() => bill.contact?.loaded?.name)` |
+
+  `ref.loaded` gives the entity or `undefined`, has it fetched, and runs the reader again when it arrives. Read
+  anywhere else it throws, as the value would stay missing for good. References that are asked for together are
+  fetched in one request. `loadAndRead` runs its function again until nothing more is fetched, so the function
+  should only read. In a chain as `bill.contact?.loaded?.name`, the first `?.` is for a bill without a contact and
+  the second for a contact that is not here yet.
 - **Changes are local until saved.** Assigning to a field changes the entity for every view at once;
   `entity.save()` sends what changed, `entity.save({only: [Bill.fields.paid]})` sends only those fields, and
   `entity.revert()` drops what is not saved.

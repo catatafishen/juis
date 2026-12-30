@@ -6,7 +6,9 @@ import {Action, computed, eventType, onMisuse, once, signal} from "../../src/cor
 import {
     Component, currentPath, each, h, keyed, lazyRoute, link, route, type RouteContext, router, startRouting,
 } from "../../src/ui.ts";
-import {api, asc, type Entity, eq, every, ge, Model, onLoadFailure, Query, type Ref} from "../../src/data.ts";
+import {
+    api, asc, type Entity, eq, every, ge, loadAndRead, Model, onLoadFailure, Query, type Ref,
+} from "../../src/data.ts";
 import {cellOf, labelOf, present} from "../../src/present.ts";
 import {language, lexicon} from "../../src/i18n.ts";
 
@@ -69,6 +71,13 @@ export async function billed(contact: Contact): Promise<void> {
     bill.revert();
     await bill.delete();
 }
+
+export async function customerOf(bill: Bill): Promise<string> {
+    const contact = await bill.contact?.loadIfNeeded();
+    return contact?.name ?? "";
+}
+
+export const customerName = (bill: Bill) => loadAndRead(() => bill.contact?.loaded?.name ?? "");
 
 const pay = new Action(async (bill: Bill) => {
     bill.paid = true;
