@@ -194,7 +194,13 @@ export class Effect implements Subscriber {
     constructor(body: () => unknown, schedule?: Schedule) {
         this.#body = body;
         this.#schedule = schedule;
-        this.run();
+        try {
+            this.run();
+        } catch (error) {
+            // Nobody gets an effect whose first run fails, so nobody could end it: it must not run again
+            this.dispose();
+            throw error;
+        }
     }
 
     notify(): void {

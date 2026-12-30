@@ -201,6 +201,17 @@ test("an effect that fails does not keep the others from running", () => {
     assert.deepEqual(seen, ["a", "b", "c"]);
 });
 
+test("an effect that fails the first time it runs is ended, as nobody gets it to end it", () => {
+    const name = signal("a");
+    const seen: string[] = [];
+    assert.throws(() => effect(() => {
+        seen.push(name.value);
+        throw new Error("broken");
+    }), /broken/);
+    name.value = "b";
+    assert.deepEqual(seen, ["a"]);
+});
+
 test("when several effects fail, what is thrown tells the first failure", () => {
     const name = signal("a");
     const failing = (problem: string) => effect(() => {

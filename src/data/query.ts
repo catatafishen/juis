@@ -43,14 +43,16 @@ export class Query<T extends Entity> {
         const options = this.#options();
         this.#model.revision.track();
         this.#reloads.track();
+        // Also when nothing is asked for: an answer that is still on its way is to options that no longer hold
+        const request = ++this.#lastRequest;
         if (!options) {
+            this.loading.value = false;
             return;
         }
         if (options.aggregates?.length) {
             // A sum is another one after a change to an entity too, which leaves the rows of a list as they are
             this.#model.writes.track();
         }
-        const request = ++this.#lastRequest;
         const isLatest = () => request === this.#lastRequest;
         this.loading.value = true;
         this.#model.list(options).then(page => isLatest() && batch(() => {

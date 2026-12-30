@@ -525,7 +525,10 @@ export class EntityObject implements Entity {
     $changes: Record<string, unknown> = {};
     $files: Record<string, File> = {};
     $isLoaded = false;
-    $saving: Promise<this> | undefined;
+    /** The last save or delete of this entity that was asked for, while it is on its way. See {@link $inTurn}. */
+    $writing: Promise<unknown> | undefined;
+    /** Set once the server has deleted it here, after which there is nothing left to save. */
+    $isDeleted = false;
     /** How many saves the server had answered when it answered the last one of this entity. See {@link takingIn}. */
     $savedAt = 0;
     /** Counts every change, for what is about the entity as a whole: whether it is loaded, dirty or has a file. */
@@ -582,22 +585,42 @@ export class EntityObject implements Entity {
     /**
      * A save that is asked for while another is on its way waits for that one, so a new entity is not created twice,
      * and then sends what has been changed in the meantime, if anything. It is sent also when the one before it fails:
-     * that failure is told to whoever asked for that save, and is not the answer to this one.
+     * that failure is told to whoever asked for that save, and is not the answer to this one. It fails when the
+     * entity has been deleted by then.
      */
     save(options: SaveOptions<this> = {}): Promise<this> {
-        // The request is that of the owner, so it is the owner's saves that this one waits for
+        // The request is that of the owner, so it is the owner's writes that this one waits for
         const sender = (options.throughOwner ?? this) as EntityObject;
         const hasMore = () => Object.keys(options.more ?? {}).length > 0 || untracked(() => this.isDirty);
-        const send = () => sender.$send(options, this).then(() => this);
-        const next = () => hasMore() ? send() : this;
-        const sending = sender.$saving ? sender.$saving.then(next, next) : send();
-        const saving: Promise<this> = sending.finally(() => {
-            if (sender.$saving === saving) {
-                sender.$saving = undefined;
+        const refuseDeleted = () => [sender, this].forEach(entity => {
+            if (entity.$isDeleted) {
+                throw new Error(`${entity.$model.name} ${entity.id} has been deleted, so it cannot be saved`);
             }
         });
-        sender.$saving = saving;
-        return saving;
+        const send = async () => {
+            refuseDeleted();
+            await sender.$send(options, this);
+            return this;
+        };
+        return sender.$inTurn(send, async () => {
+            refuseDeleted();
+            return hasMore() ? send() : this;
+        });
+    }
+
+    /**
+     * Saves and deletes of one entity reach the server one after another, in the order they were asked for: `write`
+     * runs at once when no other is on its way, and `afterOthers` once the one before it has been answered.
+     */
+    $inTurn<Result>(write: () => Promise<Result>, afterOthers: () => Promise<Result> = write): Promise<Result> {
+        const writing: Promise<Result> = (this.$writing ? this.$writing.then(afterOthers, afterOthers) : write())
+            .finally(() => {
+                if (this.$writing === writing) {
+                    this.$writing = undefined;
+                }
+            });
+        this.$writing = writing;
+        return writing;
     }
 
     /** Sends the save of `saved`, which is this entity or one that it owns. A new owner is sent whole. */
@@ -715,9 +738,24 @@ export class EntityObject implements Entity {
         return this.$files[field.name];
     }
 
-    async delete(): Promise<void> {
+    /**
+     * Waits for a save that is on its way, so that an entity that is being created is deleted by the id it gets.
+     * Deleting what is already deleted asks the server for nothing.
+     */
+    delete(): Promise<void> {
+        return this.$inTurn(() => this.$delete());
+    }
+
+    async $delete(): Promise<void> {
+        if (this.$isDeleted) {
+            return;
+        }
+        if (this.isNew) {
+            throw new Error(`${this.$model.name} ${this.id} is new, so the server has nothing to delete`);
+        }
         await api.request("DELETE", `${this.$model.path}/${this.id}`);
         batch(() => {
+            this.$isDeleted = true;
             this.$server.deleted = true;
             this.$changed(["deleted"]);
             this.$model.revision.update(count => count + 1);

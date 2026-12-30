@@ -18,7 +18,7 @@ Until it is on npm, install the built package of a [release](https://github.com/
 its address:
 
 ```sh
-npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.1/juis-2.0.0-alpha.1.tgz
+npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.2/juis-2.0.0-alpha.2.tgz
 ```
 
 npm 12 fetches from an address outside the registry only where a project asks for it: put `allow-remote=root` in

@@ -58,6 +58,19 @@ test("a view is kept, so going back shows the same component", () => {
     assert.equal(input.value, "typed");
 });
 
+test("a route and the one for what is under it have a view each, though both match the same part of the address", () => {
+    const view = Component.mount(h("div", router([
+        route("/c", () => h("p", "list")),
+        route("/c/*", ({rest}) => h("p", () => `under ${rest()}`)),
+    ], () => currentPath.value, pages)), document.body);
+    navigate("/c");
+    assert.equal(view.el.textContent, "list");
+    navigate("/c/x");
+    assert.equal(view.el.textContent, "under /x");
+    navigate("/c");
+    assert.equal(view.el.textContent, "list");
+});
+
 test("a router inside a view matches what the outer route left over", () => {
     const view = Component.mount(h("div", router([
         route("/:appCode/*", app => h("section", `${app.params.appCode}: `, router([

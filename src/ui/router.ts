@@ -132,11 +132,13 @@ export function router(routes: readonly Route[], rest: () => string, options: Ro
         if (!found) {
             return signal(building(() => options.notFound(path)));
         }
-        let view = views.get(found.matched);
+        // Two routes can match the same part of an address, as "/a" and "/a/*" do, and each has a view of its own
+        const key = `${found.route.pattern} ${found.matched}`;
+        let view = views.get(key);
         if (!view || view.peek().destroyed) {
             // A view that could not be loaded is not kept, so that it is tried again the next time
-            view = keptByCaller(() => building(() => createView(found, rest, options, () => views.delete(found.matched))));
-            views.set(found.matched, view);
+            view = keptByCaller(() => building(() => createView(found, rest, options, () => views.delete(key))));
+            views.set(key, view);
         }
         return view;
     });

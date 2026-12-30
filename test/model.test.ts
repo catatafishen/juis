@@ -1056,6 +1056,27 @@ test("a saved value is asked for along a path and inside JSON, and what it refer
     assert.ok(!total.isDirty(job));
 });
 
+test("a delete waits for the save that is on its way, and a deleted entity is not saved again", async () => {
+    const contact = Contact.create({name: "New"});
+    const calls = serverAnswering({data: {id: 951, name: "New"}}, {});
+    await Promise.all([contact.save(), contact.delete()]);
+    assert.deepEqual(calls.map(call => `${call.method} ${call.url}`), ["POST /api/contacts", "DELETE /api/contacts/951"]);
+    contact.name = "Again";
+    await assert.rejects(contact.save(), /Contact 951 has been deleted, so it cannot be saved/);
+    await contact.delete();
+    assert.equal(calls.length, 2);
+
+    const other = Contact.ingest({id: 952, name: "Bo"});
+    const laterCalls = serverAnswering({});
+    const deleting = other.delete();
+    other.name = "Late";
+    await assert.rejects(other.save(), /has been deleted/);
+    await deleting;
+    assert.deepEqual(laterCalls.map(call => call.method), ["DELETE"]);
+
+    await assert.rejects(Contact.create({name: "Unsaved"}).delete(), /is new, so the server has nothing to delete/);
+});
+
 test("reverting drops a chosen file", () => {
     interface Letterhead extends Entity {
         logo: string | null;

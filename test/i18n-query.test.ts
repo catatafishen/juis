@@ -112,6 +112,20 @@ test("a change to an entity fetches a query with aggregates again, and leaves a 
     assert.deepEqual(requests, ["GET rows", "GET numbers", "PATCH rows", "GET numbers"]);
 });
 
+test("an answer that arrives after the options are gone is dropped, and the query is not loading then", async () => {
+    let answer!: (response: Response) => void;
+    globalThis.fetch = () => new Promise(resolve => answer = resolve);
+    const isWanted = signal(true);
+    const query = new Query(Stock, () => isWanted.value ? {} : undefined, {effect});
+    await tick();
+    assert.equal(query.loading.value, true);
+    isWanted.value = false;
+    assert.equal(query.loading.value, false);
+    answer(new Response(JSON.stringify({data: [{id: 9, name: "Late"}], metadata: {totalCount: 1}})));
+    await tick();
+    assert.deepEqual(query.rows.value, []);
+});
+
 test("a list is fetched from the path it is given instead of the one of the model", async () => {
     const urls: string[] = [];
     globalThis.fetch = url => {
