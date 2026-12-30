@@ -169,6 +169,30 @@ In an application of any size, generate these declarations from the entities of 
   `entity.save()` sends what changed, `entity.save({only: [Bill.fields.paid]})` sends only those fields, and
   `entity.revert()` drops what is not saved.
 
+The life of an entity, from new to deleted:
+
+```ts
+async function billed(contact: Contact): Promise<void> {
+    const bill = Bill.create({contact, date: new Date()}); // Nothing is sent yet: bill.isNew
+    await bill.save();                                     // POST, after which the bill has its id
+    bill.number = 12;
+    bill.paid = true;                                      // bill.isDirty, in every view of the bill
+    await bill.save({only: [Bill.fields.number]});         // PATCH with the number, and paid stays unsaved
+    bill.revert();                                         // paid is what the server has again
+    await bill.delete();                                   // DELETE
+}
+```
+
+- `Model.create(values)` makes a new entity here. `save()` creates it on the server the first time and changes it
+  after that; `Model.fetch(id)` and a `Query` give the ones that the server has.
+- The saves and deletes of one entity, and of what it owns, reach the server one after another in the order they
+  were asked for. A second `save()` while the first is on its way sends what was changed in the meantime, and a
+  new entity is not created twice.
+- An entity that was deleted is not saved again: `save()` fails. A new entity that was never saved is dropped by
+  not saving it, and `delete()` on it fails, as the server has nothing to delete.
+- `save()` gives a promise that fails when the server refuses. The caller handles it, or hands the save to an
+  `Action`.
+
 A `Query` is a list that follows its options. It fetches again when the options change and when an entity of the
 model is created or deleted. It takes its owner, in whose effect it fetches: it fetches while the owner is shown
 and ends with it.

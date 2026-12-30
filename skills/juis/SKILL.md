@@ -89,6 +89,17 @@ A referenced entity that may not be loaded:
 h("td", () => bill.contact?.loaded?.name ?? "")
 ```
 
+A new entity, saved, changed and deleted. `save()` creates it the first time and changes it after that, the writes
+of one entity go to the server one after another, and an entity that was deleted is not saved again:
+
+```ts
+const bill = Bill.create({contact, date: new Date()});
+await bill.save();
+bill.number = 12;
+await bill.save({only: [Bill.fields.number]});
+await bill.delete();
+```
+
 A button that saves and shows what went wrong:
 
 ```ts

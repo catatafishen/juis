@@ -60,6 +60,16 @@ function unpaidBills(since: Date): Component {
     return list;
 }
 
+export async function billed(contact: Contact): Promise<void> {
+    const bill = Bill.create({contact, date: new Date()});
+    await bill.save();
+    bill.number = 12;
+    bill.paid = true;
+    await bill.save({only: [Bill.fields.number]});
+    bill.revert();
+    await bill.delete();
+}
+
 const pay = new Action(async (bill: Bill) => {
     bill.paid = true;
     await bill.save({only: [Bill.fields.paid]});
