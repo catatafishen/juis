@@ -14,13 +14,12 @@ value, is also found by a static check without opening the view.
 
 ## Install
 
-Until the first release, install from the repository, pinned to a commit:
+Until it is on npm, install the built package of a [release](https://github.com/catatafishen/juis/releases) by
+its address:
 
 ```sh
-npm install github:catatafishen/juis#<commit>
+npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.0/juis-2.0.0-alpha.0.tgz
 ```
-
-npm 12 fetches from git only where a project asks for it: put `allow-git=root` in the `.npmrc` of the application.
 
 The package ships built JavaScript with type declarations and source maps. There are five entry points and nothing
 else can be imported:
@@ -315,6 +314,9 @@ npm run check    # type check
 npm test         # the tests, on Node's test runner
 npm run build    # dist: .js, .d.ts and source maps
 ```
+
+CI runs the check and the tests on every push and pull request. A release is a tag: set the version in
+`package.json`, commit, and push the tag `v<version>`. CI then attaches the packed package to a GitHub release.
 
 [DESIGN-STATUS.md](DESIGN-STATUS.md) tracks what of the interface is settled and why.
 

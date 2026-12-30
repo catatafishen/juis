@@ -55,8 +55,9 @@ Documented as they are when the documentation is written.
   The read check is the command `juis-check-reads`: it adds that condition to the program of the application, so it
   reads what JuiS does from the source while the application uses the built files, and it refuses to run where the
   source is missing. TypeScript 7 is an optional peer dependency, for the check. One repository and one package take
-  the place of the three of the old JuiS (`juis-commons`, `juis-router`, `juis-components`). Installed from the
-  repository, the package builds itself (`prepare`).
+  the place of the three of the old JuiS (`juis-commons`, `juis-router`, `juis-components`). Until it is
+  on npm, a tag makes CI attach the packed package to a GitHub release, which an application installs by its
+  address.
 - **Documentation**: the README has the mental model, an example of each part and the commands. The skill for
   coding agents (`skills/juis/SKILL.md`) has the rules and recipes, and ships with the package. The examples of
   both are in `test/docs`, where the type check reads them.
