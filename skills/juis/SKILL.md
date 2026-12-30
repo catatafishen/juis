@@ -30,7 +30,8 @@ sources under `node_modules/juis/src` are documented and are the reference.
 6. **Structure that depends on a value takes `keyed`; a list takes `each`.** The builder gets the key as its
    argument and must not read the value again. A plain function child that builds components is rebuilt whenever
    anything it read changes, including everything read while building them, so use it for text and for choosing
-   between components that already exist.
+   between components that already exist. `keyed`, `each` and the options of a `Query` take a function only; an
+   attribute, a label or the address of a `link` takes a plain value or a function (`Reactive<T>`).
 7. **A `Query` takes its owner**, the component that shows the list: `new Query(Model, () => options, owner)`.
    `Query.fetchedByCaller(…)` is only for a caller that calls `fetch()` in an effect of its own.
 8. **Field names written in code go through the compiler**: `Model.fields.name`, `Model.fieldAt("a.b")`,

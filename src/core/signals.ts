@@ -390,7 +390,11 @@ export function effect(body: () => unknown, schedule?: Schedule): Effect {
     return new Effect(body, schedule);
 }
 
-/** A value that is either fixed or read again whenever it changes. */
+/**
+ * A value that is either fixed or read again whenever it changes. It is the type of what is often a constant, as an
+ * attribute, a label or the address of a link. What is there only to follow a value takes a function and nothing
+ * else, as the options of a query or the key of `keyed`: a plain value there would be read once and never again.
+ */
 export type Reactive<T> = T | (() => T);
 
 export const read = <T>(value: Reactive<T>): T => typeof value === "function" ? (value as () => T)() : value;

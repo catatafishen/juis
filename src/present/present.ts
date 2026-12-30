@@ -48,7 +48,7 @@ export interface FieldView<T, V> {
     /** Used when the texts of the model have no label for the field in the current language. */
     label?: Reactive<string>;
     /** As the label, for the text that explains the field in a form. */
-    help?: string | (() => string | undefined);
+    help?: Reactive<string | undefined>;
     /** A form is not saved while the field is empty. */
     required?: boolean;
     /** What is wrong with a value, as the end of a sentence that starts with the label. An empty value is not asked about. */

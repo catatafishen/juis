@@ -1,4 +1,4 @@
-import {building, computed, type Signal, signal, untracked} from "../core/signals.ts";
+import {building, computed, type Reactive, read, type Signal, signal, untracked} from "../core/signals.ts";
 import {type Child, type Component, h, keptByCaller, type Props} from "./component.ts";
 
 /** The path the application shows, without the prefix it is served under. */
@@ -26,10 +26,10 @@ export function navigate(path: string, options: { replace?: boolean } = {}): voi
 }
 
 /** A link that changes the path without loading the page again. Modified clicks keep their browser meaning. */
-export function link(path: string | (() => string), props: Props<HTMLAnchorElement>, ...children: Child[]): Component<HTMLAnchorElement>;
-export function link(path: string | (() => string), ...children: Child[]): Component<HTMLAnchorElement>;
-export function link(path: string | (() => string), ...content: (Props<HTMLAnchorElement> | Child)[]): Component<HTMLAnchorElement> {
-    const target = () => typeof path === "string" ? path : path();
+export function link(path: Reactive<string>, props: Props<HTMLAnchorElement>, ...children: Child[]): Component<HTMLAnchorElement>;
+export function link(path: Reactive<string>, ...children: Child[]): Component<HTMLAnchorElement>;
+export function link(path: Reactive<string>, ...content: (Props<HTMLAnchorElement> | Child)[]): Component<HTMLAnchorElement> {
+    const target = () => read(path);
     const anchor = (h<"a"> as (spec: "a", ...content: (Props<HTMLAnchorElement> | Child)[]) => Component<HTMLAnchorElement>)("a", ...content);
     return anchor.set({
         href: () => basePath + target(),

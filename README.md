@@ -92,6 +92,10 @@ keyed(() => bill.paid, paid => paid ? h("p", "Paid") : payButton(bill))
 each(() => query.rows.value, bill => billRow(bill))
 ```
 
+What is often a constant takes a plain value or a function, typed `Reactive<T>`: an attribute, a label, the address
+of a `link`. What is there only to follow a value takes a function and nothing else: the options of a `Query`, the
+key of `keyed`, the items of `each`. A plain value there would be read once and never again.
+
 ### Misuse
 
 Everything that is written against a rule that only shows at run time goes through one switch. By default it
