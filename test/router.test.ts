@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {Component, h} from "../src/ui/component.ts";
 import {
     currentPath,
+    currentQuery,
     lazyRoute,
     link,
     navigate,
@@ -51,6 +52,21 @@ test("routing that is started again listens to the address bar once", () => {
     startRouting();
     assert.equal(listeners.size, 1);
     Object.assign(globalThis, {addEventListener: () => undefined});
+});
+
+test("a kept view follows the query of the address, which is no part of the path", () => {
+    const view = Component.mount(h("div", router([
+        route("/q", () => h("p", () => `tab ${currentQuery.value.get("tab") ?? "none"}`)),
+    ], () => currentPath.value, pages)), document.body);
+    navigate("/q?tab=one#top");
+    assert.equal(currentPath.value, "/q");
+    const shown = view.el.firstElementChild;
+    assert.equal(view.el.textContent, "tab one");
+    navigate("/q?tab=two");
+    assert.equal(view.el.textContent, "tab two");
+    assert.equal(view.el.firstElementChild, shown);
+    navigate("/q");
+    assert.equal(view.el.textContent, "tab none");
 });
 
 test("a view is kept, so going back shows the same component", () => {

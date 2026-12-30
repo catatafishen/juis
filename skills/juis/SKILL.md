@@ -20,6 +20,10 @@ sources under `node_modules/juis/src` are documented and are the reference.
    phrase of a lexicon, a label (`labelOf`). Hand a function instead:
    - text or children: `h("span", () => bill.number)`
    - attributes, classes, styles: `{disabled: () => !bill.paid, class: {"is-active": () => tab.value === "a"}}`
+
+   The address is such a value too. A routed view is built once and kept, and is shown again under another
+   address: read `rest()` and `currentQuery.value.get("tab")` in a function, and never `location.search` or
+   `location.pathname`, which nothing follows.
 3. **`once(() => …)` means "as it is now, on purpose".** Use it where a stale value is what is meant: which entity
    an address stands for, the layout that configuration decides, what a form starts with. Do not use it to silence
    the error; ask first whether the place should follow the value.

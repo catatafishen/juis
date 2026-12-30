@@ -18,7 +18,7 @@ Until it is on npm, install the built package of a [release](https://github.com/
 its address:
 
 ```sh
-npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.5/juis-2.0.0-alpha.5.tgz
+npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.6/juis-2.0.0-alpha.6.tgz
 ```
 
 npm 12 fetches from an address outside the registry only where a project asks for it: put `allow-remote=root` in
@@ -337,6 +337,27 @@ Component.mount(app, document.body);
 A pattern is the whole of an address unless it ends in `/*`; the view of such a route gets `rest()`, for a router
 or tabs inside it. The parameters of a pattern are typed. The module of a `lazyRoute` exports its view as
 `default` and is fetched when the route is first shown.
+
+### The life of a routed view
+
+- **Built once, then kept.** A view is built the first time its address is shown. When the user goes elsewhere it
+  is taken out of the page and kept, with what was typed and opened in it, and shown again when the address comes
+  back. Nothing is rebuilt and nothing is thrown away to save memory.
+- **What counts as the same view.** One view is kept for each route and each part of the address the route
+  matched: `/bills/7` and `/bills/8` are two views of `"/bills/:id"`, and `"/a"` and `"/a/*"` have a view each. A
+  route that ends in `/*` has one view for everything under it, and its `rest()` says what follows. `rest()` only
+  changes while that view is the one shown.
+- **So a view never reads the address while it is built.** What can differ between two visits is read in a
+  function: `rest()` for what follows the route, and `currentQuery.value.get("tab")` for a parameter after the
+  `?`. The query is no part of the path: `navigate("/bills?tab=open")` shows the view of `/bills`, and every place
+  that read `currentQuery` runs again.
+- **Leaving and ending.** `component.onLeave(…)` runs each time the view is taken out of the page, and its effects
+  wait until it is shown again. `component.onDestroy(…)` runs when it ends, which for a routed view is when its
+  router ends.
+- **A module that could not be fetched.** A `lazyRoute` shows `loading()` while its module is fetched and
+  `error(…)` when that fails. A failed view is not kept, so the next visit tries again.
+- **Routers inside routers.** The view of a `/*` route may hold a router of its own, given `rest` as its path and
+  `base: path` so that its views know their whole address.
 
 ## Events
 

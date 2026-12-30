@@ -1,13 +1,24 @@
-import {building, computed, type Reactive, read, type Signal, signal, untracked} from "../core/signals.ts";
+import {batch, building, computed, type Reactive, read, type Signal, signal, untracked} from "../core/signals.ts";
 import {type Child, type Component, h, keptByCaller, type Props} from "./component.ts";
 
 /** The path the application shows, without the prefix it is served under. */
 export const currentPath = signal("/");
+const currentSearch = signal("");
+/**
+ * The parameters after the `?` of the address the application shows: `currentQuery.value.get("tab")`. A view is
+ * kept and shown again under another query, so it reads this in a function and not `location.search` as it is built.
+ */
+export const currentQuery = computed(() => new URLSearchParams(currentSearch.value));
 let basePath = "";
 
 const withoutBase = (path: string) => path.startsWith(basePath) ? path.slice(basePath.length) || "/" : path;
 
-const followAddress = () => currentPath.value = withoutBase(location.pathname);
+const show = (path: string, search: string) => batch(() => {
+    currentPath.value = path;
+    currentSearch.value = search.replace(/^\?/, "");
+});
+
+const followAddress = () => show(withoutBase(location.pathname), location.search);
 
 /**
  * Follows the address bar. `base` is the prefix the application is served under, such as `/next`. Calling it again
@@ -21,7 +32,7 @@ export function startRouting(base = ""): void {
 
 export function navigate(path: string, options: { replace?: boolean } = {}): void {
     history[options.replace ? "replaceState" : "pushState"](null, "", basePath + path);
-    currentPath.value = path.split(/[?#]/)[0]!;
+    show(path.split(/[?#]/)[0]!, /\?([^#]*)/.exec(path)?.[1] ?? "");
     scrollTo(0, 0);
 }
 
