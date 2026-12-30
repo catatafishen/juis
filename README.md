@@ -20,6 +20,8 @@ Until the first release, install from the repository, pinned to a commit:
 npm install github:catatafishen/juis#<commit>
 ```
 
+npm 12 fetches from git only where a project asks for it: put `allow-git=root` in the `.npmrc` of the application.
+
 The package ships built JavaScript with type declarations and source maps. There are five entry points and nothing
 else can be imported:
 
