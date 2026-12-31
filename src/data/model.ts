@@ -27,6 +27,32 @@ export type ValueOfKind<Kind extends FieldKind> = {
  */
 export type FieldSpec = FieldKind | { to: string; many?: true; owned?: true } | { json: "merged" };
 
+/** The declaration of a field that is not set here at any time, by {@link readOnly} or {@link setOnCreate}. */
+export interface LimitedSpec<Spec extends FieldSpec = FieldSpec> {
+    readonly limit: "readOnly" | "setOnCreate";
+    readonly of: Spec;
+}
+
+function limited<Spec extends FieldSpec>(limit: LimitedSpec["limit"], of: Spec): LimitedSpec<Spec> {
+    if (typeof of === "object" && "owned" in of && of.owned) {
+        throw new Error(`${limit}(...) is not for what an entity owns, as ${of.to}: it is saved with the entity. Declare the `
+            + "fields of what is owned so, or do not declare it as owned");
+    }
+    return {limit, of};
+}
+
+/**
+ * Declares a field of a {@link Model} that only the server sets, as the balance of an account: `balance:
+ * readOnly("number")`. It is `readonly` in the interface, so setting it does not compile, and it is an error where the
+ * compiler does not see it. When nothing of an entity is set here, it belongs to a {@link ReadOnlyModel}.
+ */
+export const readOnly = <const Spec extends FieldSpec>(spec: Spec): LimitedSpec<Spec> => limited("readOnly", spec);
+/**
+ * Declares a field of a {@link Model} that is given to `create` and is the same from then on, as what was ordered. It is
+ * `readonly` in the interface.
+ */
+export const setOnCreate = <const Spec extends FieldSpec>(spec: Spec): LimitedSpec<Spec> => limited("setOnCreate", spec);
+
 /** How a field gets at its value, when an entity does not hold it under the name of the field. */
 interface Access {
     get(entity: unknown): unknown;
@@ -87,6 +113,8 @@ export class Field<Owner = unknown, Value = unknown> {
     /** What the server calls the field, in a filter and in an order. A dotted path for a field of {@link Model.path}. */
     readonly name: string;
     readonly spec: FieldSpec;
+    /** Whether only the server sets it, or it is only set of a new entity. Undefined for one that is set at any time. */
+    readonly limit: LimitedSpec["limit"] | undefined;
     readonly kind: FieldKind | "relation";
     readonly many: boolean;
     readonly owned: boolean;
@@ -104,7 +132,10 @@ export class Field<Owner = unknown, Value = unknown> {
     readonly access: Access | undefined;
     readonly #filled: Field<Owner>[] = [];
 
-    constructor(model: Model, name: string, spec: FieldSpec, access?: Access, names: readonly string[] = [name]) {
+    constructor(model: Model, name: string, declared: FieldSpec | LimitedSpec, access?: Access, names: readonly string[] = [name]) {
+        const isLimited = typeof declared === "object" && "limit" in declared;
+        const spec = isLimited ? declared.of : declared;
+        this.limit = isLimited ? declared.limit : undefined;
         this.model = model;
         this.name = name;
         this.spec = spec;
@@ -129,9 +160,23 @@ export class Field<Owner = unknown, Value = unknown> {
     /**
      * Whether the field can be set. One that is worked out from the entity cannot, and neither can one at a path
      * through a reference to an entity that this one does not own: that entity is saved on its own, not with this one.
+     * One that is {@link setOnCreate} can, though not in every entity: see {@link isWritableIn}.
      */
     get isWritable(): boolean {
-        return !this.model.isReadOnly && (!this.access || !!this.access.set);
+        return !this.model.isReadOnly && this.limit !== "readOnly" && (!this.access || !!this.access.set);
+    }
+
+    /** Whether the field can be set in the entity as it is now, which for one that is {@link setOnCreate} is while it is new. */
+    isWritableIn(entity: Owner): boolean {
+        if (!this.isWritable) {
+            return false;
+        }
+        if (this.through) {
+            const holder = this.through.holder(entity);
+            return !holder || this.through.field.isWritableIn(holder);
+        }
+        const own = this.access ? this.model.fieldList.find(field => field.name === this.names[0]) : this;
+        return own?.limit !== "setOnCreate" || (entity as EntityObject).isNew;
     }
 
     get target(): Model {
@@ -167,8 +212,8 @@ export class Field<Owner = unknown, Value = unknown> {
         } else if (this.access.set) {
             this.access.set(entity, value);
         } else {
-            throw new Error(`${this.model.name}.${this.name} cannot be set: it is worked out from the entity, or it is `
-                + "of an entity that this one refers to and does not own");
+            throw new Error(`${this.model.name}.${this.name} cannot be set: it is worked out from the entity, it is inside a `
+                + "field that only the server sets, or it is of an entity that this one refers to and does not own");
         }
     }
 
@@ -643,8 +688,70 @@ export class EntityObject implements Entity {
     $refuseReadOnly(what: string): void {
         if (this.$model.isReadOnly) {
             throw new Error(`${this.$model.name} is a ReadOnlyModel, so ${this.$model.name} ${this.id} cannot be ${what}. `
-                + "Declare a Model of an Entity if the server takes changes of it, or send the command that changes it.");
+                + "Declare a Model of an Entity if the server takes changes of it, or an action of the model for what is "
+                + "done to it.");
         }
+    }
+
+    $refuseLimited(field: Field): void {
+        const path = `${this.$model.name}.${field.name}`;
+        if (field.limit === "readOnly") {
+            throw new Error(`${path} is declared with readOnly(...), so only the server sets it. If the user decides it, the `
+                + "server has to take it and the field is declared without that. If it changes with something that is done to "
+                + `the entity, that is an action: ${this.$model.name}.action("…")`);
+        }
+        if (field.limit === "setOnCreate" && !this.isNew) {
+            throw new Error(`${path} is declared with setOnCreate(...), so it is given to ${this.$model.name}.create({…}) and `
+                + `cannot be set in ${this.$model.name} ${this.id}, which the server has already`);
+        }
+    }
+
+    /** Has the server do something to the entity that is no change of its fields. See {@link ReadOnlyModel.action}. */
+    async $act(name: string, values: JsonObject, gives: Model | undefined): Promise<unknown> {
+        const refuse = () => {
+            if (this.isNew || this.$isDeleted) {
+                throw new Error(`${this.$model.name} ${this.id} ${this.isNew ? "is new, so save it before" : "has been deleted, so there is nothing for"} `
+                    + `the action ${name}`);
+            }
+        };
+        refuse();
+        return this.$inTurn(async () => {
+            refuse();
+            const {$info} = this.$model;
+            const row = await server.act($info, this.id, {name, ...gives && {gives: gives.$info}}, values);
+            const answered = gives ? gives.ingest(row!.id) as unknown as EntityObject : this;
+            if (row) {
+                answered.$model.$applySaved(answered, row);
+            }
+            if (answered !== this || !row) {
+                await this.$model.$refresh(this.id);
+            }
+            await this.$written(true);
+            return answered;
+        });
+    }
+
+    /**
+     * After the server has taken in a write: has what may be another now fetched again. Where the server tells what is,
+     * the adapter says so instead.
+     */
+    async $written(isOfLists: boolean): Promise<void> {
+        const {$model} = this;
+        const others = new Set<{ readonly revision: Signal<number> }>([
+            ...isOfLists ? [$model] : [], ...$model.affectsListsOf ?? [], ...basedOnAny([$model])]);
+        try {
+            if (!server.tellsChanges()) {
+                batch(() => {
+                    $model.writes.update(count => count + 1);
+                    others.forEach(model => model.revision.update(count => count + 1));
+                });
+            }
+        } catch (error) {
+            // As in $applySaved: what follows from a write does not make it a failed one
+            console.error(error);
+        }
+        const affected = untracked(() => $model.affects?.(this) ?? []);
+        await Promise.all(affected.flatMap(entity => entity?.reload() ?? []));
     }
 
     /**
@@ -683,22 +790,26 @@ export class EntityObject implements Entity {
         const values = this.$patch(scopes, sent);
         const files = Object.entries(this.$files)
             .filter(([name]) => scope.has(this.$model.findField(name)?.names ?? [name]));
-        const row = this.isNew
+        const wasNew = this.isNew;
+        const row = wasNew
             ? await server.create($info, values, extrasOf(options))
             : await server.change($info, this.id, values, extrasOf(options), () => this.$whole(sent));
         this.$model.$applySaved(this, row, sent);
-        // One after another, as the server saves the entity with each file
-        await files.reduce((previous, [name, file]) => previous
-            .then(() => server.upload($info, this.id, name, file))
-            .then(uploaded => {
-                // Another file that was chosen on the way stays chosen, for the next save
-                if (this.$files[name] === file) {
-                    delete this.$files[name];
-                }
-                this.$model.$applySaved(this, uploaded);
-            }), Promise.resolve());
-        this.$model.writes.update(count => count + 1);
-        await this.$reloadAffected();
+        try {
+            // One after another, as the server saves the entity with each file
+            await files.reduce((previous, [name, file]) => previous
+                .then(() => server.upload($info, this.id, name, file))
+                .then(uploaded => {
+                    // Another file that was chosen on the way stays chosen, for the next save
+                    if (this.$files[name] === file) {
+                        delete this.$files[name];
+                    }
+                    this.$model.$applySaved(this, uploaded);
+                }), Promise.resolve());
+        } finally {
+            // The fields are saved, also when a file is not
+            await this.$written(wasNew);
+        }
         return this;
     }
 
@@ -763,6 +874,7 @@ export class EntityObject implements Entity {
 
     chooseFile(field: Field<this, string | null>, file: File | null): void {
         this.$refuseReadOnly("changed");
+        this.$refuseLimited(field as unknown as Field);
         if (file) {
             needsOperation("upload", this.$model.$info);
             this.$files[field.name] = file;
@@ -805,22 +917,13 @@ export class EntityObject implements Entity {
             this.$isDeleted = true;
             this.$server.deleted = true;
             this.$changed(["deleted"]);
-            this.$model.revision.update(count => count + 1);
-            this.$model.writes.update(count => count + 1);
         });
-        await this.$reloadAffected();
+        await this.$written(true);
     }
 
     async reload(): Promise<this> {
         await this.$model.fetch(this.id);
         return this;
-    }
-
-    async $reloadAffected(): Promise<void> {
-        const affected = untracked(() => this.$model.affects?.(this) ?? []);
-        const others = new Set<{ readonly revision: Signal<number> }>([...this.$model.affectsListsOf, ...basedOnAny([this.$model])]);
-        batch(() => others.forEach(model => model.revision.update(count => count + 1)));
-        await Promise.all(affected.flatMap(entity => entity?.reload() ?? []));
     }
 
     revert(): void {
@@ -908,6 +1011,7 @@ export class EntityObject implements Entity {
 
     $write(field: Field, value: unknown): void {
         this.$refuseReadOnly("changed");
+        this.$refuseLimited(field);
         const isChange = field.name in this.$changes;
         const isJson = field.kind === "json";
         if (sameValue(value, isChange ? this.$changes[field.name] : this.$serverValue(field), isJson)) {
@@ -997,7 +1101,7 @@ export class EntityObject implements Entity {
         }
         const [settling, patch] = [sent.get(this) ?? {}, sent.json.get(this) ?? {}];
         const whole: JsonObject = this.isNew ? {} : {id: this.id};
-        for (const field of this.$model.fieldList.slice(1)) {
+        for (const field of this.$model.fieldList.slice(1).filter(one => one.limit !== "readOnly")) {
             const {name} = field;
             // Of a new one, all that it has is sent
             const saved = this.isNew ? undefined : this.$server[name];
@@ -1206,9 +1310,8 @@ function insideJson(holder: Field, keys: readonly string[], field: () => Field):
     return {
         get: entity => within(holder.get(entity)),
         saved: entity => within(holder.savedValue(entity)),
-        set(entity, value) {
-            holder.set(entity, withValue(holder.get(entity), [...keys], field().toJson(value)));
-        },
+        set: holder.isWritable ? (entity, value) =>
+            holder.set(entity, withValue(holder.get(entity), [...keys], field().toJson(value))) : undefined,
     };
 }
 
@@ -1223,19 +1326,24 @@ type SpecOf<Value> =
                         : [NonNullable<Value>] extends [boolean] ? "boolean"
                             : [NonNullable<Value>] extends [Date] ? "date" | "timestamp"
                                 : "json" | { json: "merged" };
+type IdSpecOf<T> = IdOf<T> extends number ? { id?: "number" } : { id: "string" };
+type PlainSpecsOf<T> = { [K in Exclude<FieldName<T>, "id">]: SpecOf<T[K]> } & IdSpecOf<T>;
+/** What is owned is `readonly` in an interface when nothing else is put in its place. It is saved with its owner. */
+type LimitedSpecOf<Value> = LimitedSpec<SpecOf<Value>>
+    | ([NonNullable<Value>] extends [Related | readonly Related[]] ? SpecOf<Value> & { owned: true } : never);
 /**
  * The declaration of every field of an entity of the type `T`. Every model has an id, which is declared only where it
- * is a text.
+ * is a text. A field that is `readonly` in the interface is declared with {@link readOnly} or {@link setOnCreate}.
  */
-type SpecsOf<T> = { [K in Exclude<FieldName<T>, "id">]: SpecOf<T[K]> }
-    & (IdOf<T> extends number ? { id?: "number" } : { id: "string" });
+type SpecsOf<T> = { [K in Exclude<FieldName<T>, "id">]: K extends WritableName<T> ? SpecOf<T[K]> : LimitedSpecOf<T[K]> }
+    & IdSpecOf<T>;
 
 type Same<One, Other> = (<X>() => X extends One ? 1 : 2) extends (<X>() => X extends Other ? 1 : 2) ? true : false;
 type WritableName<T> =
     { [K in FieldName<T>]: Same<Pick<T, K>, Readonly<Pick<T, K>>> extends true ? never : K }[FieldName<T>];
 /** As {@link SpecsOf}, where a field that could be assigned gives an error that says what is wrong with it. */
 type ReadOnlySpecsOf<T> = T extends { save: unknown } ? "a ReadOnlyModel has entities that extend ReadOnlyEntity"
-    : SpecsOf<T> & { [K in Exclude<WritableName<T>, "id">]: "this field has to be readonly in the interface" };
+    : PlainSpecsOf<T> & { [K in Exclude<WritableName<T>, "id">]: "this field has to be readonly in the interface" };
 
 /** The names of the fields that an entity of the type `T` has. */
 export type FieldName<T> = Exclude<keyof T, Exclude<keyof Entity, "id">> & string;
@@ -1265,6 +1373,28 @@ type ExistingPath<T, Path extends string> =
 
 /** Every model by its name, which is how a relation says what it refers to. */
 const models = new Map<string, Model>();
+
+/**
+ * Does something to an entity. See {@link ReadOnlyModel.action}. It is the type of a method, so that a model of bills is
+ * still a model of any entity to the compiler.
+ */
+export type EntityAction<T, Values, Result> = {
+    act(entity: T, ...values: [Values] extends [void] ? [] : [values: Values]): Promise<Result>;
+}["act"];
+
+/** The values of an action as they are sent: an entity is its id. */
+function sentValue(value: unknown): Json {
+    if (value instanceof EntityObject) {
+        if (value.isNew) {
+            throw new Error(`${value.$model.name} ${value.id} is new, so the server does not know it yet. Save it first`);
+        }
+        return value.id;
+    }
+    return value instanceof Date ? value.toISOString() : Array.isArray(value) ? value.map(sentValue)
+        : typeof value === "object" && value !== null
+            ? Object.fromEntries(Object.entries(value).filter(([, one]) => one !== undefined).map(([key, one]) => [key, sentValue(one)]))
+            : value as Json;
+}
 
 /** What the server works out the entities of a model from. See {@link ReadOnlyModel.basedOn}. */
 export type BasedOn = "anything" | readonly { readonly name: string; readonly revision: Signal<number> }[];
@@ -1349,7 +1479,7 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
         this.name = name;
         this.path = path;
         const model = this as unknown as Model;
-        this.fieldList = Object.entries({id: "number", ...fields as object} as Record<string, FieldSpec>)
+        this.fieldList = Object.entries({id: "number", ...fields as object} as Record<string, FieldSpec | LimitedSpec>)
             .map(([fieldName, spec]) => new Field<T>(model, fieldName, spec));
         this.fields = Object.fromEntries(this.fieldList.map(field => [field.name, field])) as FieldsOf<T>;
         this.id = this.fieldList[0] as Field<T, IdOf<T>>;
@@ -1388,6 +1518,26 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
             model.revision.update(count => count + 1);
             model.writes.update(count => count + 1);
         }));
+    }
+
+    /**
+     * Something that the server does to one entity and that is no change of its fields, as sending a bill or moving
+     * something up in a queue. It is declared once, next to the model, and called with the entity:
+     *
+     *     export const sendBill = Bill.action<{ to: string }>("send");
+     *     await sendBill(bill, {to: "jane@example.com"});
+     *
+     * The adapter is given the name. The answer is the entity as it is afterwards, or with `gives` one of another kind
+     * or another one of the same, as the credit note of a bill. It takes its turn with the saves of the entity and does
+     * not save what is changed in it, and the lists of the model are fetched again. What only sets what the user chose
+     * is a save, and what makes something is `create(…).save()`.
+     */
+    action<Values extends object | void = void>(name: string): EntityAction<T, Values, T>;
+    action<Result extends AnyEntity, Values extends object | void = void>(name: string, options: { gives: ReadOnlyModel<Result> }):
+        EntityAction<T, Values, Result>;
+    action(name: string, {gives}: { gives?: unknown } = {}): (entity: T, values?: object) => Promise<never> {
+        return (entity, values) => (entity as unknown as EntityObject)
+            .$act(name, sentValue(values ?? {}) as JsonObject, gives as Model | undefined) as Promise<never>;
     }
 
     static named(name: string): Model {
@@ -1481,11 +1631,11 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
     }
 
     /**
-     * The values of the fields of an entity as a plain object, without its id: for making another one like it
+     * The values of the fields of an entity as a plain object, without its id and what only the server sets: for making another one like it
      * (`create({...valuesOf(entity), name})`) or for an object that has some of its values replaced.
      */
     valuesOf(entity: T): Partial<T> {
-        return Object.fromEntries(this.fieldList.filter(field => field !== this.id)
+        return Object.fromEntries(this.fieldList.filter(field => field !== this.id && field.limit !== "readOnly")
             .map(field => [field.name, field.get(entity)])) as Partial<T>;
     }
 
@@ -1530,6 +1680,11 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
             throw new NotFoundError(`There is no ${this.name} ${id}`);
         }
         return entity;
+    }
+
+    /** Fetches the entity, which may be gone. */
+    async $refresh(id: EntityId): Promise<void> {
+        await this.#get([id as IdOf<T>]);
     }
 
     async #get(ids: readonly IdOf<T>[]): Promise<T[]> {
@@ -1628,15 +1783,11 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
     $applySaved(entity: EntityObject, json: JsonObject, sent: ReadonlyMap<EntityObject, Record<string, unknown>> = new Map()): void {
         try {
             batch(() => {
-                const wasNew = entity.isNew;
                 this.#keep(entity, json, sent);
                 savesAnswered++;
                 [entity, ...sent.keys()].forEach(written => written.$savedAt = savesAnswered);
                 sent.forEach((changes, changed) => changed.$settle(changes));
                 entity.$apply(json);
-                if (wasNew) {
-                    this.revision.update(count => count + 1);
-                }
             });
         } catch (error) {
             // The server has saved: an effect that fails on the saved values does not make the save a failed one
@@ -1750,8 +1901,10 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
 }
 
 /**
- * One kind of entity that is created, changed and deleted here as well as read. What the server only works out, or
- * changes by other commands than a save, is a {@link ReadOnlyModel}.
+ * One kind of entity that is created, changed and deleted here as well as read, whatever rules the server has for that
+ * and whatever else changes with it. A field that only the server sets is declared with {@link readOnly}, and what is
+ * done to an entity beside that is an {@link ReadOnlyModel.action}. What the server only works out is a
+ * {@link ReadOnlyModel}.
  */
 export class Model<T extends Entity<EntityId> = Entity> extends ReadOnlyModel<T> {
     /**
@@ -1795,8 +1948,8 @@ export class Model<T extends Entity<EntityId> = Entity> extends ReadOnlyModel<T>
     }
 
     /**
-     * A new entity with the values of another one, but for the fields that are named, which are left out of what it
-     * owns as well: `Bill.copy(bill, ["number"])`. What the entity owns is copied in the same way, as nothing has two
+     * A new entity with the values of another one, but for what only the server sets and the fields that are named, which
+     * are left out of what it owns as well: `Bill.copy(bill, ["number"])`. What the entity owns is copied in the same way, as nothing has two
      * owners, and what it refers to is the same for both.
      */
     copy(entity: T, except: readonly string[] = []): T {
@@ -1808,7 +1961,7 @@ export class Model<T extends Entity<EntityId> = Entity> extends ReadOnlyModel<T>
             return Array.isArray(value) ? value.map(copyOf) : copyOf(value as Entity);
         };
         return this.create(Object.fromEntries(this.fieldList
-            .filter(field => field !== this.id && !except.includes(field.name))
+            .filter(field => field !== this.id && field.limit !== "readOnly" && !except.includes(field.name))
             .map(field => [field.name, copied(field, field.get(entity))])) as Partial<T>);
     }
 }

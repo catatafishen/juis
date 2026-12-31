@@ -45,6 +45,11 @@ Documented as they are when the documentation is written.
   not an option of `Model`, so that `save` and `create` are not there to be called and an option cannot say otherwise
   than the type. Its fields have to be `readonly`, and `basedOn` has no default: left out, it would only show as a page
   that is out of date. `basedOn` takes models and not names, so that a wrong one does not compile.
+- **What the user does** is a create, a change, a delete or an action of a model. `readOnly(...)` and `setOnCreate(...)` go
+  around the declaration of a field, and have to agree with `readonly` in the interface. An action is a function made by
+  `Model.action(name)` and no method of the entity, whose names are those of its fields. It answers with the entity, or
+  with one of another model, and never with plain data. The documentation names the design to avoid, as its own words
+  about "commands" once led to it: only read-only models, and an endpoint for each thing that can be done.
 - **What changed on the server**: `Model.changed(names)` is the one way to say it, by a push or a poll. A name that no
   model has is no error, as servers have more than a frontend shows.
 - **Presentation**: `present(Model, …)` is the one place where a model says how it is shown.

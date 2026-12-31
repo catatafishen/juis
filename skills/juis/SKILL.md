@@ -52,11 +52,12 @@ sources under `node_modules/juis/src` are documented and are the reference.
 
 12. **Everything the server sends that has an id is a `Model`**, also what it works out and never stores: a standing,
     a quote, a summary. The id may be that of something else, or a text (`Entity<string>` with `id: "string"`). What is
-    never saved from here is a `ReadOnlyModel` of `ReadOnlyEntity`, and its `basedOn` names the models that the server
+    never made, changed or deleted from here is a `ReadOnlyModel` of `ReadOnlyEntity`, and its `basedOn` names the models that the server
     works it out from. Do not fetch such data with a request of your own into a signal, and do not write a class that fetches
     and keeps it: if `Query`, `Model.follow` and `Model.changed` do not seem to be enough, that is a finding for JuiS and not a reason to go
     round it. When you add an endpoint, give each row an `id` and serve what `list` and `get` of
-    the adapter ask for. A request of your own is for commands, and for an answer to one question that nobody else will ask.
+    the adapter ask for. A request of your own
+    is for signing in and the like, and for an answer to one question that nobody else will ask. For what the user does see rule 19.
 13. **What a row refers to is a `Ref`**, not a number that the view looks up.
 14. **An empty list is not yet "there is nothing"**: rows are empty before the server has answered too. Say that there is
     nothing only for `query.isAnswered.value && query.rows.value.length === 0`.
@@ -76,6 +77,14 @@ sources under `node_modules/juis/src` are documented and are the reference.
     `SaveExtras` and read there. A list with "show more" is `query.loadMore()` and `query.hasMore`, and not a
     `maxRows` that grows. `query.total` may be undefined. An adapter never leaves out a part of a request that it cannot do: it throws. It
     gives `get` without the rows that do not exist, and throws for nothing else than failures.
+19. **What the user does is a create, a change, a delete or an action of a model, in this order of preference.** Making
+    something (an order, a message, a proposal, an item in a queue) is `create({…}).save()`, deciding a value is setting
+    the field and `save()`, taking back is `delete()`, and what sets no value is `Model.action("name")`, declared once
+    beside the model. That the server has rules, may refuse, or changes much else with it is no reason for a request of
+    your own. Neither is that it decides most fields: those are declared `readOnly("…")`, and what is only given when the
+    entity is made `setOnCreate("…")`, both `readonly` in the interface. Do not make a `ReadOnlyModel` with an endpoint for
+    each command beside it. Before you write a second request of your own that writes, read "What the user does goes
+    through the models too" in the README.
 
 ## When JuiS throws
 
@@ -91,7 +100,9 @@ sources under `node_modules/juis/src` are documented and are the reference.
 | a destroyed component cannot be added            | A function child destroyed what it made. Use `keyed`/`each` (rule 6)       |
 | an id is of another kind than declared           | `Entity<string>` and `id: "string"`, or a number from the server           |
 | … is not the id of a …                           | The id of an address is a text: `Number(params.id)`                        |
-| … is a ReadOnlyModel, so … cannot be saved       | Send the command that changes it, or declare a `Model` of an `Entity`      |
+| … is a ReadOnlyModel, so … cannot be saved       | Rule 19: a `Model` of an `Entity`, or an action                            |
+| … is declared with readOnly(…)                   | Rule 19: only the server sets it. If the user decides it, declare it without |
+| … is declared with setOnCreate(…)                | Give it to `create({…})`. Another value is another entity                  |
 | the server sent a … without an id                | Give each row an id that is the same in the next answer                    |
 | … is based on something that is no model yet     | Declare the models in `basedOn` before it                                  |
 | the view of … has to be {title, content}         | Rule 16                                                                    |
@@ -179,6 +190,48 @@ await bill.save();
 bill.number = 12;
 await bill.save({only: [Bill.fields.number]});
 await bill.delete();
+```
+
+Something of which the server decides nearly everything, and what a user does with it:
+
+```ts
+/** A job in a print queue. Who prints it and when is for the server to say. */
+interface PrintJob extends Entity {
+    readonly document: string;
+    copies: number;
+    readonly position: number;
+    readonly startedAt: Date | null;
+}
+
+const PrintJob = new Model<PrintJob>("PrintJob", "print-jobs", {
+    document: setOnCreate("string"),
+    copies: "number",
+    position: readOnly("number"),
+    startedAt: readOnly("timestamp"),
+});
+const moveUp = PrintJob.action("move-up");
+const handOver = PrintJob.action<{ to: Ref<Contact> }>("hand-over");
+
+const job = await PrintJob.create({document: "menu.pdf", copies: 2}).save();
+job.copies = 3;
+await job.save();
+await moveUp(job);
+await handOver(job, {to: contact});
+await job.delete();
+```
+
+A button that sets a value and saves it at once, where a refusal must not leave the value behind:
+
+```ts
+async function setCopies(job: PrintJob, copies: number): Promise<void> {
+    job.copies = copies;
+    try {
+        await job.save();
+    } catch (error) {
+        job.revert();
+        throw error;
+    }
+}
 ```
 
 A button that saves and shows what went wrong:

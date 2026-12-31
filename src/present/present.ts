@@ -331,7 +331,7 @@ export const mayDelete = <T extends AnyEntity>(model: ReadOnlyModel<T>, entity: 
 /** Whether the user may change the field of an entity that they may change. A field that cannot be set never is. */
 export function mayEditField<T extends AnyEntity>(shown: AnyField<T>, entity: T): boolean {
     const field = fieldIn(shown);
-    return field.isWritable && (modelViewOf(field.model as unknown as ReadOnlyModel<T>).fieldEditable?.(entity, field) ?? true);
+    return field.isWritableIn(entity) && (modelViewOf(field.model as unknown as ReadOnlyModel<T>).fieldEditable?.(entity, field) ?? true);
 }
 
 /** How the model of an entity shows it where something refers to it: the cell of its view, or else its title. */

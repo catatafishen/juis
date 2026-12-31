@@ -171,6 +171,21 @@ export interface Adapter {
 
     /** Keeps the file in the field, after the fields are saved, and gives the entity as the server has it afterwards. */
     upload?(model: ModelInfo, id: EntityId, field: string, file: File): Promise<Row>;
+
+    /**
+     * Has the server do what was declared with `Model.action(name)` to the entity, with the values that it was called
+     * with, and gives the entity as it is afterwards. When the server does not say, it is undefined and the entity is
+     * fetched. Where the action `gives` something of a model, that is the answer instead, and it has to be there.
+     */
+    act?(model: ModelInfo, id: EntityId, action: { readonly name: string; readonly gives?: ModelInfo }, values: JsonObject):
+        Promise<Row | undefined>;
+
+    /**
+     * For a server that tells with its answer to a write what has changed by it. It is called when the answer to a
+     * create, a change, a delete or an action has been taken in, and calls `Model.changed` with the names. JuiS then
+     * does not work out by itself which lists may be others, with `basedOn` and `affectsListsOf`. Without it, it does.
+     */
+    afterWrite?(): void;
 }
 
 let connected: Adapter | undefined;
@@ -193,7 +208,7 @@ export class NotFoundError extends Error {
     override readonly name = "NotFoundError";
 }
 
-type Operation = Exclude<keyof Adapter, "absentFields">;
+type Operation = Exclude<keyof Adapter, "absentFields" | "afterWrite">;
 
 function operation<Name extends Operation>(name: Name, model: ModelInfo): NonNullable<Adapter[Name]> {
     if (!connected) {
@@ -296,5 +311,22 @@ export const server = {
 
     async upload(model: ModelInfo, id: EntityId, field: string, file: File): Promise<Row> {
         return checkedId("upload", model, id, await untracked(() => operation("upload", model)(model, id, field, file)));
+    },
+
+    async act(model: ModelInfo, id: EntityId, action: { name: string; gives?: ModelInfo }, values: JsonObject): Promise<Row | undefined> {
+        const row = await untracked(() => operation("act", model)(model, id, action, values));
+        if (action.gives) {
+            return checkedRow("act", action.gives, row);
+        }
+        return row === undefined ? undefined : checkedId("act", model, id, row);
+    },
+
+    /** Has the adapter say what has changed, and gives whether it does. */
+    tellsChanges(): boolean {
+        if (!connected?.afterWrite) {
+            return false;
+        }
+        untracked(() => connected!.afterWrite!());
+        return true;
     },
 };

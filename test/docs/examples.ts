@@ -7,8 +7,8 @@ import {
     Component, each, h, isAt, keyed, lazyRoute, link, route, type RouteContext, type RoutedView, router, startRouting,
 } from "../../src/ui.ts";
 import {
-    type Adapter, asc, connect, type Entity, eq, every, ge, loadAndRead, Model, onLoadFailure, Query, type ReadOnlyEntity, ReadOnlyModel, type Ref,
-    type Row,
+    type Adapter, asc, connect, type Entity, eq, every, ge, loadAndRead, Model, onLoadFailure, Query, readOnly, type ReadOnlyEntity, ReadOnlyModel, type Ref,
+    type Row, setOnCreate,
 } from "../../src/data.ts";
 import {odata} from "../../src/adapters/odata.ts";
 import {cellOf, labelOf, present} from "../../src/present.ts";
@@ -234,3 +234,39 @@ onMisuse(problem => console.error(problem));
 declare function showNotice(text: string, error: unknown): void;
 
 onLoadFailure((error, what) => showNotice(`Could not load ${what}`, error));
+
+/** A job in a print queue. Who prints it and when is for the server to say. */
+export interface PrintJob extends Entity {
+    readonly document: string;
+    copies: number;
+    readonly position: number;
+    readonly startedAt: Date | null;
+}
+
+export const PrintJob = new Model<PrintJob>("PrintJob", "print-jobs", {
+    document: setOnCreate("string"),
+    copies: "number",
+    position: readOnly("number"),
+    startedAt: readOnly("timestamp"),
+});
+const moveUp = PrintJob.action("move-up");
+const handOver = PrintJob.action<{ to: Ref<Contact> }>("hand-over");
+
+export async function printed(contact: Contact): Promise<void> {
+    const job = await PrintJob.create({document: "menu.pdf", copies: 2}).save();
+    job.copies = 3;
+    await job.save();
+    await moveUp(job);
+    await handOver(job, {to: contact});
+    await job.delete();
+}
+
+export async function setCopies(job: PrintJob, copies: number): Promise<void> {
+    job.copies = copies;
+    try {
+        await job.save();
+    } catch (error) {
+        job.revert();
+        throw error;
+    }
+}

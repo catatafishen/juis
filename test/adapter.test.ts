@@ -85,7 +85,7 @@ const withIds = (values: Record<string, Json>): Row => ({
     },
 }) as Row;
 
-const inMemory: Required<Adapter> = {
+const inMemory: Required<Omit<Adapter, "afterWrite">> = {
     absentFields: "unsent",
 
     async list(model, {filter, firstRow = 0, maxRows = Infinity, aggregates}) {
@@ -122,6 +122,10 @@ const inMemory: Required<Adapter> = {
         const row = {...tableOf(model.name).get(id)!, [field]: `/files/${file.name}`};
         tableOf(model.name).set(id, row);
         return row;
+    },
+    async act(model, id, {name}, values) {
+        calls.push(`act ${model.name} ${id} ${name} ${JSON.stringify(values)}`);
+        return tableOf(model.name).get(id);
     },
 };
 

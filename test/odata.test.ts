@@ -223,3 +223,24 @@ test("a server that gives ids in place is not asked for more, and an option that
     answers = [{value: []}];
     await assert.rejects(Bill.list(), /came without a count/);
 });
+
+test("an action is one that is bound to the entity", async () => {
+    const send = Bill.action<{ to: string }>("Shop.send");
+    const nullify = Bill.action<Bill>("nullify", {gives: Bill});
+    answers = [{"@context": "x", "id": 7, "note": "sent"}, {"id": 8, "note": "credit"}, {"id": 7, "note": "nullified"}, new Response(null, {status: 204}), {"id": 7, "note": "again"}];
+    const bill = Bill.ingest({id: 7, note: ""});
+    await send(bill, {to: "jane"});
+    assert.equal(bill.note, "sent");
+    assert.equal(lines()[0], `POST /api/Bills(7)/Shop.send?${EXPAND}`);
+    assert.deepEqual(asked[0]!.body, {to: "jane"});
+    assert.equal((await nullify(bill)).id, 8);
+    assert.equal(bill.note, "nullified");
+    await send(bill, {to: "joe"});
+    assert.equal(bill.note, "again");
+    Object.assign(adapter, adapterOf({version: "4.0"}));
+    asked = [];
+    answers = [{"id": 7}, {"id": 7, "note": "read"}];
+    await send(bill, {to: "jim"});
+    assert.deepEqual(lines(), ["POST /api/Bills(7)/Shop.send", `GET /api/Bills(7)?${EXPAND}`]);
+    assert.equal(bill.note, "read");
+});

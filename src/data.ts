@@ -11,12 +11,13 @@ export {
 } from "./data/filter.ts";
 export type {Operand} from "./data/filter.ts";
 export {
-    asc, count, desc, EntityObject, Field, loadAndRead, Model, onUnknownField, ReadOnlyModel, readsUnsaved, sum,
+    asc, count, desc, EntityObject, Field, loadAndRead, Model, onUnknownField, readOnly, ReadOnlyModel, readsUnsaved,
+    setOnCreate, sum,
 } from "./data/model.ts";
 export {onLoadFailure} from "./data/failures.ts";
 export type {Followed} from "./data/followed.ts";
 export type {
-    Aggregate, AnyEntity, BasedOn, Entity, EntityId, FieldKind, FieldName, FieldSpec,
-    IdOf, ListOptions, Order, Page, PathValue, ReadOnlyEntity, Ref, SaveOptions, Saving, ValueOfKind,
+    Aggregate, AnyEntity, BasedOn, Entity, EntityAction, EntityId, FieldKind, FieldName, FieldSpec,
+    IdOf, LimitedSpec, ListOptions, Order, Page, PathValue, ReadOnlyEntity, Ref, SaveOptions, Saving, ValueOfKind,
 } from "./data/model.ts";
 export {Query} from "./data/query.ts";

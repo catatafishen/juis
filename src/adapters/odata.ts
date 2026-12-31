@@ -183,7 +183,7 @@ function refuseOthers(extras: object): void {
  * The key of every entity type has to be a property `id`, a number or a text. A field that JuiS calls `customer` is the
  * navigation property `customer`, so names are the same on both sides.
  */
-export function odata({url, version, keys = "parentheses", references = "expanded", headers, send = (address, init) => fetch(address, init)}: ODataOptions): Required<Adapter> {
+export function odata({url, version, keys = "parentheses", references = "expanded", headers, send = (address, init) => fetch(address, init)}: ODataOptions): Required<Omit<Adapter, "afterWrite">> {
     const root = url.replace(/\/+$/, "");
     const inPlace = references === "in place";
     const keyed = (model: ModelInfo, id: EntityId): string => keys === "segments" ? `${model.path}/${encodeURIComponent(id)}`
@@ -389,6 +389,18 @@ export function odata({url, version, keys = "parentheses", references = "expande
         async upload(model, id, field, file) {
             await ask("PUT", addressOf(`${keyed(model, id)}/${field}`), file);
             return saved(model, id);
+        },
+
+        // A bound action, under the name that the server has for it, which many services want with their namespace
+        async act(model, id, {name, gives}, values) {
+            const answered = gives ?? model;
+            const response = await ask("POST", addressOf(`${keyed(model, id)}/${name}`, writeOptions(answered)), values);
+            const text = await response.text();
+            if (text === "") {
+                return undefined;
+            }
+            const row = rowOf(answered, JSON.parse(text) as JsonObject, inPlace);
+            return isWhole(answered) ? row : gives ? saved(gives, row.id) : undefined;
         },
     };
 }

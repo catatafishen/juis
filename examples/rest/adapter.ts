@@ -144,4 +144,8 @@ export const restAdapter: Adapter = {
     async upload(model, id, field, file) {
         return (await api.upload<Answer<Row>>(`${addressOf(model, id)}/${field}`, file)).data;
     },
+
+    async act(model, id, {name}, values) {
+        return (await api.request<{ data?: Row }>("POST", `${addressOf(model, id)}/${name}`, {body: values})).data;
+    },
 };

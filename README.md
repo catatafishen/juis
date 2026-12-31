@@ -18,7 +18,7 @@ Until it is on npm, install the built package of a [release](https://github.com/
 its address:
 
 ```sh
-npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.12/juis-2.0.0-alpha.12.tgz
+npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.13/juis-2.0.0-alpha.13.tgz
 ```
 
 npm 12 fetches from an address outside the registry only where a project asks for it: put `allow-remote=root` in
@@ -268,7 +268,9 @@ models too, also when they are only read and come from an endpoint of their own.
 would be another copy in every view, without references, labels, cells or lists that follow their options, and each
 application would end up writing its own way of fetching and keeping them.
 
-What is not created, changed or deleted by saving it is a `ReadOnlyModel`, of entities that extend `ReadOnlyEntity`.
+What the server works out, and what nobody makes, changes or deletes here, is a `ReadOnlyModel`, of entities that extend
+`ReadOnlyEntity`. If only some of its fields are for the server to set, it is a `Model`:
+see [below](#what-the-user-does-goes-through-the-models-too).
 There is no `save`, `delete` or `create` to call by mistake, a field that is not `readonly` does not compile, and what
 the server works it out from has to be said:
 
@@ -332,8 +334,66 @@ ones, and in the entities that come back only the fields with another value run 
 when it is shown again. An entity that is only reached through a reference and is in no list and not followed is left
 as it is.
 
-What has no identity goes past JuiS, through the requests of the application: a command that is not the save of an
-entity, and an answer to one question that nobody else will ask, as a price for what is typed in a form.
+What has no identity goes past JuiS, through the requests of the application, as signing in, or an answer to one question
+that nobody else will ask: a price for what is typed in a form.
+
+### What the user does goes through the models too
+
+Most of what a user does makes, changes or deletes an entity, also where the server has rules for it, refuses it, takes
+something in return, or changes ten other entities with it. That is no reason for a request of your own:
+
+| What the user does                                   | How it is written                                 |
+|------------------------------------------------------|---------------------------------------------------|
+| Makes something: orders, sends, proposes, signs, queues | `Order.create({…}).save()`                     |
+| Decides a value: a price, a setting, an answer       | set the field, then `save()`                      |
+| Takes something back: cancels, withdraws, leaves     | `entity.delete()`, also if the server keeps a row |
+| Does something to an entity that sets no value: moves it up, sends it, pays it | an **action** of its model |
+| Asks a question that nobody else will ask, or signs in | a request of the application, which is rare     |
+
+```ts
+/** A job in a print queue. Who prints it and when is for the server to say. */
+interface PrintJob extends Entity {
+    readonly document: string;
+    copies: number;
+    readonly position: number;
+    readonly startedAt: Date | null;
+}
+
+const PrintJob = new Model<PrintJob>("PrintJob", "print-jobs", {
+    document: setOnCreate("string"),
+    copies: "number",
+    position: readOnly("number"),
+    startedAt: readOnly("timestamp"),
+});
+const moveUp = PrintJob.action("move-up");
+const handOver = PrintJob.action<{ to: Ref<Contact> }>("hand-over");
+```
+
+```ts
+const job = await PrintJob.create({document: "menu.pdf", copies: 2}).save();
+job.copies = 3;
+await job.save();
+await moveUp(job);
+await handOver(job, {to: contact});
+await job.delete();
+```
+
+- **`readOnly(…)`** is a field that only the server sets. It is `readonly` in the interface, and the two have to agree.
+  Setting it does not compile, and throws where the compiler does not see it. That the server decides nearly every field
+  is no reason for a `ReadOnlyModel`: one field that the user decides, or that a user makes or deletes one, is a `Model`.
+- **`setOnCreate(…)`** is a field that is given to `create` and stays as it is.
+- **An action** is declared once beside its model, with the values that it takes. Its answer is the entity as it is
+  afterwards, or with `{gives: CreditNote}` something else that it made. It takes its turn with the saves of the entity,
+  leaves what is not saved alone, and has the lists fetched again. An entity among its values is sent as its id.
+- **The server** has the same limits, as nobody has to use this frontend: it refuses a field that is not the user's to
+  set and an entity that is not theirs. Best is one annotation there that the endpoint reads and that the declarations
+  here are generated from.
+
+> **The mistake to avoid.** An application whose server works out much, as a game or a booking system, looks as if it
+> had only "commands", so everything becomes a `ReadOnlyModel` beside one endpoint for each thing that can be done. It was
+> built like that once, with 23 such endpoints. 15 of them turned out to be a plain create, change or delete. What is lost
+> is the taking of turns, the checks of the compiler, knowing what is not saved, and one way to write it all. If you are
+> about to write a second request of your own that writes, go through the table again.
 
 ### The server is reached through an adapter
 
@@ -373,6 +433,8 @@ commands beside it. It is an example and cannot be imported.
 | `change?(model, id, changes, extras, whole)` | Changes what is in `changes` and nothing else, and gives the whole row as it is afterwards |
 | `delete?(model, id)`                  | Done when the entity is gone, also if it was already                             |
 | `upload?(model, id, field, file)`     | Keeps the file that was chosen for the field, and gives the row as it is afterwards |
+| `act?(model, id, action, values)`     | Does the action that was declared under `action.name`, and gives the row as it is afterwards, undefined when the server does not say, or the row of `action.gives` |
+| `afterWrite?()`                       | Called when the answer to a write is taken in, for a server that tells what changed with it |
 
 - **How a list goes on** is said by `total`, how many rows there are in all, or by `next`, a text that finds the rows after
   these, as a cursor. An adapter that gives `next` gets it back in `request.after`, and gives undefined for it at the end;
@@ -382,7 +444,10 @@ commands beside it. It is an example and cannot be imported.
   `"unsent"` if it writes null for that. There is no default, as the wrong one shows values that are gone.
 - **`whole()`** gives all that is known of the entity with this save in it, and all that it owns in full, for a server that
   replaces: a `PUT`, or a list in a JSON Merge Patch.
-- **The last four are for a `Model`.** An application that only reads leaves them out.
+- **What ends in a `?` is for writing.** An application that only reads leaves it out.
+- **`afterWrite()`** takes the place of what JuiS works out by itself after a write, from `basedOn` and `affectsListsOf`. A
+  server that tells in its answer which models have changed is right more often: keep that when the answer comes, and
+  call `Model.changed(names)` here. Doing that without `afterWrite` fetches everything twice.
 - **`model`** has the `name`, the `path` it was declared with, which JuiS makes nothing of, and the `fields`.
 - **Values are written in one way**, in both directions: a `date` as `"2026-12-31"`, a `timestamp` as ISO 8601, a
   reference as an id or a whole row, no value as `null`. An adapter whose server writes them in another way converts them
