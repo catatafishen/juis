@@ -1,10 +1,11 @@
 import {afterEach, test} from "node:test";
 import assert from "node:assert/strict";
 import {building, effect, signal} from "../src/core/signals.ts";
-import type {Json} from "../src/data/api.ts";
+import type {Json} from "../src/data/json.ts";
 import {onLoadFailure} from "../src/data/failures.ts";
 import {type Entity, Model, type ReadOnlyEntity, ReadOnlyModel, type Ref} from "../src/data/model.ts";
 import {Query} from "../src/data/query.ts";
+import "./rest.ts";
 import {mayDelete, mayEdit, present} from "../src/present/present.ts";
 
 interface Bill extends Entity {
@@ -173,7 +174,8 @@ test("a followed entity that the page has is there at once, and one that the ser
     await settled();
     assert.equal(weather.value!.degrees, 2);
     assert.equal(weather.error.value, undefined);
-    assert.deepEqual(failures, ["Weather 3", "Weather 3"]);
+    // That there is none any more is an answer and no failure
+    assert.deepEqual(failures, ["Weather 3"]);
 });
 
 test("a followed entity that is deleted here is gone without being asked for again", async () => {

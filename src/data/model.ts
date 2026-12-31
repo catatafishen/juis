@@ -1,10 +1,10 @@
 import {batch, computed, isTracking, type Signal, signal, untracked} from "../core/signals.ts";
-import {Api, type Download, type Json, type JsonObject} from "./api.ts";
+import {type ModelInfo, needsOperation, NotFoundError, server} from "./adapter.ts";
+import type {ListExtras, SaveExtras} from "./extras.ts";
 import {loadFailed} from "./failures.ts";
-import {Filter, idIn} from "./filter.ts";
+import {type Filter, infoOf} from "./filter.ts";
 import {Followed} from "./followed.ts";
-
-export const api = new Api();
+import type {Json, JsonObject} from "./json.ts";
 
 /**
  * What tells the entities of a model apart: the number of a row, or a text where the server has a key instead, as a
@@ -362,7 +362,7 @@ export interface FieldWrapper<T = unknown> {
     readonly field: Field<T>;
 }
 
-export interface SaveOptions<T = unknown> {
+export interface SaveOptions<T = unknown> extends SaveExtras {
     /**
      * The fields that the save is of, as those of a form: what else is changed in the entity is not sent and stays a
      * change. A field at a path through what the entity owns (`price.amount`) sends that field of the child, an
@@ -371,13 +371,6 @@ export interface SaveOptions<T = unknown> {
      * A form hands over its fields as it shows them, see {@link FieldWrapper}.
      */
     only?: readonly (Field<T> | FieldWrapper<T>)[];
-    /** Goes to the server with the save, for what it takes besides the fields of the entity. */
-    more?: JsonObject;
-    /**
-     * Where a new entity is sent when the server makes it in another way than usual, as a copy of another one:
-     * `copy.save({createAt: "products/copy/12"})`.
-     */
-    createAt?: string;
     /**
      * The entity that owns this one, directly or through what it owns, when this one is saved with its owner and has
      * no address of its own: `item.save({throughOwner: bill})`. The request is the owner's, and of the owner and of what
@@ -572,11 +565,6 @@ export class EntityObject implements Entity {
         return this.$server.id as number;
     }
 
-    /** Where the server has it. */
-    get $address(): string {
-        return this.$model.$addressOf(this.id);
-    }
-
     get isLoaded(): boolean {
         this.$version.track();
         return this.$isLoaded;
@@ -626,7 +614,8 @@ export class EntityObject implements Entity {
         this.$refuseReadOnly("saved");
         // The request is that of the owner, so it is the owner's writes that this one waits for
         const sender = (options.throughOwner ?? this) as EntityObject;
-        const hasMore = () => Object.keys(options.more ?? {}).length > 0 || untracked(() => this.isDirty);
+        const hasExtras = Object.values(extrasOf(options)).some(extra => extra !== undefined);
+        const hasMore = () => hasExtras || untracked(() => this.isDirty);
         const refuseDeleted = () => [sender, this].forEach(entity => {
             if (entity.$isDeleted) {
                 throw new Error(`${entity.$model.name} ${entity.id} has been deleted, so it cannot be saved`);
@@ -668,7 +657,8 @@ export class EntityObject implements Entity {
     }
 
     /** Sends the save of `saved`, which is this entity or one that it owns. A new owner is sent whole. */
-    async $send({only, more, createAt}: SaveOptions, saved: EntityObject = this): Promise<this> {
+    async $send(options: SaveOptions, saved: EntityObject = this): Promise<this> {
+        const {only} = options;
         const fields = only?.map(entry => entry instanceof Field ? entry : entry.field);
         const scopes = this.isNew ? this.$scopes(new Scope(true)) : saved.$scopes(new Scope(!fields || saved.isNew, fields));
         if (!scopes.has(this) && !this.$leadTo(saved, scopes)) {
@@ -680,25 +670,25 @@ export class EntityObject implements Entity {
         await [...scopes]
             .filter(([entity]) => entity === this || entity.isNew || untracked(() => entity.isDirty))
             .reduce((previous, [entity, its]) => previous.then(() => entity.$prepare(its)), Promise.resolve());
-        const {path} = this.$model;
+        const {$info} = this.$model;
         // What is changed while the request is on its way is not in it, and stays a change after it
         const sent = new Map<EntityObject, Record<string, unknown>>();
-        const body = {...this.$patch(scopes, sent), ...more};
+        const values = this.$patch(scopes, sent);
         const files = Object.entries(this.$files)
             .filter(([name]) => scope.has(this.$model.findField(name)?.names ?? [name]));
-        const response = this.isNew
-            ? await api.request<{ data: JsonObject }>("POST", createAt ?? path, {body})
-            : await api.request<{ data: JsonObject }>("PATCH", this.$address, {body: {id: this.id, ...body}});
-        this.$model.$applySaved(this, response.data, sent);
+        const row = this.isNew
+            ? await server.create($info, values, extrasOf(options))
+            : await server.change($info, this.id, values, extrasOf(options));
+        this.$model.$applySaved(this, row, sent);
         // One after another, as the server saves the entity with each file
         await files.reduce((previous, [name, file]) => previous
-            .then(() => api.upload<{ data: JsonObject }>(`${this.$address}/${name}`, file))
+            .then(() => server.upload($info, this.id, name, file))
             .then(uploaded => {
                 // Another file that was chosen on the way stays chosen, for the next save
                 if (this.$files[name] === file) {
                     delete this.$files[name];
                 }
-                this.$model.$applySaved(this, uploaded.data);
+                this.$model.$applySaved(this, uploaded);
             }), Promise.resolve());
         this.$model.writes.update(count => count + 1);
         await this.$reloadAffected();
@@ -767,6 +757,7 @@ export class EntityObject implements Entity {
     chooseFile(field: Field<this, string | null>, file: File | null): void {
         this.$refuseReadOnly("changed");
         if (file) {
+            needsOperation("upload", this.$model.$info);
             this.$files[field.name] = file;
             this.$changed([field.name]);
         } else {
@@ -802,7 +793,7 @@ export class EntityObject implements Entity {
         if (this.isNew) {
             throw new Error(`${this.$model.name} ${this.id} is new, so the server has nothing to delete`);
         }
-        await api.request("DELETE", this.$address);
+        await server.delete(this.$model.$info, this.id);
         batch(() => {
             this.$isDeleted = true;
             this.$server.deleted = true;
@@ -1044,7 +1035,7 @@ export const asc = <T>(field: Field<T, Sortable>): Order<T> => ({field, descendi
 /** Largest first. */
 export const desc = <T>(field: Field<T, Sortable>): Order<T> => ({field, descending: true});
 
-export interface ListOptions<T = unknown> {
+export interface ListOptions<T = unknown> extends ListExtras {
     filter?: Filter;
     /** The first counts most. */
     orderBy?: readonly Order<T>[];
@@ -1057,10 +1048,6 @@ export interface ListOptions<T = unknown> {
     maxRows?: number;
     /** Worked out from every row that the filter and the search leave, whichever rows the page has. */
     aggregates?: readonly Aggregate<T>[];
-    query?: Record<string, string | number | undefined>;
-    headers?: Record<string, string | number | undefined>;
-    /** Where the server has a list of its own choosing of the model, instead of the list of all: `bills/top-up/7`. */
-    path?: string;
 }
 
 export interface Page<T> {
@@ -1068,7 +1055,6 @@ export interface Page<T> {
     total: number;
     /** What the server worked out of the aggregates that were asked for. It leaves a sum out of a very long list. */
     aggregates: ReadonlyMap<Aggregate<T>, number>;
-    metadata: JsonObject;
 }
 
 /** A number that the server works out from every row of a list: `sum(Bill.fields.totalVat)`. */
@@ -1081,42 +1067,9 @@ export const sum = <T>(field: Field<T, number | null | undefined>): Aggregate<T>
 /** How many different values the field has among the rows. Of the id, that is how many rows there are. */
 export const count = <T>(field: Field<T>): Aggregate<T> => ({kind: "count", field});
 
-export type ExportFormat = "csv" | "excel" | "html" | "pdf";
-
-const MEDIA_TYPES: Record<ExportFormat, string> = {
-    csv: "text/csv",
-    excel: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    html: "text/html",
-    pdf: "application/pdf",
-};
-
-export interface ExportColumn<T = unknown> {
-    /** A reference has no text of its own; export a field of what it refers to: `Ticket.fieldAt("status.name")`. */
-    field: Field<T>;
-    /** What stands above the column. The file has that row only when every column has a title, and never as csv. */
-    title?: string;
-    /** Adds a row with the sum of the column under the rows, which csv does not have. Only amounts are summed. */
-    summed?: boolean;
-}
-
-export interface ExportOptions<T = unknown> extends Pick<ListOptions<T>, "filter" | "orderBy" | "search" | "query"> {
-    format: ExportFormat;
-    columns: readonly ExportColumn<T>[];
-}
-
-/** The headers for which rows a list has and how they are sorted, which a page and an export of it share. */
-function narrowing({filter, orderBy, search}: Pick<ListOptions, "filter" | "orderBy" | "search">) {
-    const names = (fields: readonly Field[] = []) => fields.map(field => field.name);
-    return {
-        "Order-By": orderBy?.map(({
-                                      field,
-                                      descending
-                                  }) => field.name + (descending ? " desc" : "")).join(", ") || undefined,
-        "Where": filter && filter.json !== true ? filter.toString() : undefined,
-        "Suggestion-Filter": search?.text ? JSON.stringify({
-            searchString: search.text, fields: names(search.fields), orderBy: names(search.orderBy),
-        }) : undefined,
-    };
+/** What the application gives its adapter with a save, which is all but what every save has. */
+function extrasOf({only: _only, throughOwner: _throughOwner, ...extras}: SaveOptions): SaveExtras {
+    return extras;
 }
 
 type Values = Record<string, unknown>;
@@ -1290,7 +1243,7 @@ export function onUnknownField(report: (model: Model, name: string) => void): vo
 
 /**
  * One kind of entity that is only read here, which is anything that the server sends and that is told apart by an id,
- * stored or worked out: its fields, its REST resource and the identity map that makes sure an entity is one object
+ * stored or worked out: its fields, the path that the adapter finds it by and the identity map that makes sure an entity is one object
  * however many responses mention it. Its entities extend {@link ReadOnlyEntity}, so what would write to them does not
  * compile. What is created, changed and deleted here is a {@link Model}.
  */
@@ -1324,6 +1277,7 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
     readonly #pathsInsideJson = new Map<string, Field>();
     readonly #Entity: new () => EntityObject;
     #loading: { ids: Set<EntityId>; done: Promise<void> } | undefined;
+    #info: ModelInfo | undefined;
     readonly #asked = new Map<EntityId, Promise<void>>();
 
     /**
@@ -1515,83 +1469,44 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
             throw new Error(`${JSON.stringify(id)} (${typeof id}) is not the id of a ${this.name}, whose ids are `
                 + `${this.#hasTextIds ? "texts" : "numbers"}. What stands in an address is always a text.`);
         }
+        const [entity] = await this.#get([id]);
+        if (!entity) {
+            throw new NotFoundError(`There is no ${this.name} ${id}`);
+        }
+        return entity;
+    }
+
+    async #get(ids: readonly IdOf<T>[]): Promise<T[]> {
         const askedAt = savesAnswered;
-        const response = await api.request<{ data: JsonObject }>("GET", this.$addressOf(id));
-        return takingIn(askedAt, () => this.ingest(response.data));
+        const rows = await server.get(this.$info, ids);
+        return takingIn(askedAt, () => batch(() => rows.map(row => this.ingest(row))));
     }
 
     async list(options: ListOptions<T> = {}): Promise<Page<T>> {
-        const asked = options.aggregates ?? [];
+        const {filter, orderBy = [], search, firstRow, maxRows, aggregates = [], ...extras} = options;
+        if (filter?.isNone) {
+            return {rows: [], total: 0, aggregates: new Map()};
+        }
         const askedAt = savesAnswered;
-        const response = await api.request<{ data: Json[]; metadata: JsonObject }>("GET", options.path ?? this.path, {
-            query: options.query,
-            headers: {
-                ...narrowing(options),
-                "Max-Rows": options.maxRows,
-                "First-Row": options.firstRow,
-                "aggregations": asked.length > 0
-                    ? JSON.stringify(asked.map(({kind, field}) => ({
-                        aggregation: kind,
-                        field: field.name
-                    }))) : undefined,
-                ...options.headers,
+        const answer = await server.list(this.$info, {
+            ...filter?.condition && {filter: filter.condition},
+            orderBy: orderBy.map(({field, descending}) => ({field: infoOf(field), descending})),
+            ...search?.text && {
+                search: {text: search.text, fields: search.fields.map(infoOf), orderBy: (search.orderBy ?? []).map(infoOf)},
             },
+            ...firstRow !== undefined && {firstRow},
+            ...maxRows !== undefined && {maxRows},
+            aggregates: aggregates.map(({kind, field}) => ({kind, field: infoOf(field)})),
+            extras,
         });
-        const rows = takingIn(askedAt, () => batch(() => response.data.map(item => this.ingest(item))));
-        const results = (response.metadata.aggregations ?? []) as {
-            field: string;
-            aggregation: string;
-            result: Json
-        }[];
-        const aggregates = new Map(asked.flatMap(aggregate => {
-            const found = results.find(({
-                                            field,
-                                            aggregation
-                                        }) => field === aggregate.field.name && aggregation === aggregate.kind);
-            return found ? [[aggregate, Number(found.result)] as const] : [];
-        }));
         return {
-            rows,
-            total: Number(response.metadata.totalCount ?? rows.length),
-            aggregates,
-            metadata: response.metadata
+            rows: takingIn(askedAt, () => batch(() => answer.rows.map(row => this.ingest(row)))),
+            total: answer.total,
+            aggregates: new Map(aggregates.flatMap((aggregate, index) => {
+                const result = answer.aggregates?.[index];
+                return result === undefined ? [] : [[aggregate, result] as const];
+            })),
         };
-    }
-
-    /** Every row that the options leave, not a page of them, as a file. */
-    export(options: ExportOptions<T>): Promise<Download> {
-        const {columns} = options;
-        // The server takes the titles apart at their commas
-        const titles = columns.flatMap(({title}) => title === undefined ? [] : [title.replaceAll(",", " ")]);
-        return api.download(this.path, MEDIA_TYPES[options.format], {
-            query: options.query,
-            headers: {
-                ...narrowing(options),
-                "Columns": columns.map(({field}) => field.name).join(","),
-                "Column-Names": titles.length === columns.length ? titles.join(",") : undefined,
-                "Summed-Columns": columns.filter(({summed}) => summed).map(({field}) => field.name).join(",") || undefined,
-            },
-        });
-    }
-
-    /**
-     * What another endpoint of the model says about the rows that the options leave, as `stats` of the bills says
-     * what they come to month by month.
-     */
-    report<R extends Json>(endpoint: string, options: Pick<ListOptions<T>, "filter" | "search" | "query"> = {}):
-        Promise<{ data: R; metadata: JsonObject }> {
-        return api.request("GET", `${this.path}/${endpoint}`, {query: options.query, headers: narrowing(options)});
-    }
-
-    /** The different values that a field has among the entities that the filter leaves, of the list at `path` if given. */
-    async distinct<V>(field: Field<T, V>, options: Pick<ListOptions, "filter" | "query" | "path"> = {}): Promise<V[]> {
-        const response = await api.request<{
-            data: V[]
-        }>("GET", `${options.path ?? this.path}/distinct/${field.name}`, {
-            query: options.query,
-            headers: {"Where": (options.filter ?? Filter.all).toString()},
-        });
-        return response.data;
     }
 
     /** Fetches a referenced entity. The references asked for in the same tick are fetched in one request. */
@@ -1606,7 +1521,7 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
             const done = Promise.resolve().then(async () => {
                 this.#loading = undefined;
                 try {
-                    await this.list({filter: idIn([...ids]), maxRows: ids.size});
+                    await this.#get([...ids] as IdOf<T>[]);
                 } catch (error) {
                     ids.forEach(id => this.#asked.delete(id));
                     throw error;
@@ -1706,11 +1621,12 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
         return this.id.kind === "string";
     }
 
-    $addressOf(id: EntityId): string {
-        return `${this.path}/${encodeURIComponent(id)}`;
+    /** What the adapter is told of the model. */
+    get $info(): ModelInfo {
+        return this.#info ??= {name: this.name, path: this.path, fields: this.fieldList.map(infoOf)};
     }
 
-    /** Whether an entity can have this id. `Number("abc")` is no id, and an empty one would be the address of the list. */
+    /** Whether an entity can have this id. `Number("abc")` is no id, and neither is an empty text. */
     $isId(id: unknown): id is IdOf<T> {
         return this.#hasTextIds ? typeof id === "string" && id !== "" : typeof id === "number" && !Number.isNaN(id);
     }

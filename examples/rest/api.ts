@@ -1,6 +1,8 @@
-export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
-export type JsonObject = { [key: string]: Json };
+import type {Json} from "juis/data";
 
+/** The requests to the server, for the adapter and for the commands of the application. */
+
+/** What the server answered instead of what was asked for. A network that is gone is another error. */
 export class ApiError extends Error {
     readonly status: number;
 
@@ -108,3 +110,5 @@ export class Api {
         }
     }
 }
+
+export const api = new Api();

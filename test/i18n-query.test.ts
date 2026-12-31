@@ -5,7 +5,7 @@ import {language, lexicon} from "../src/i18n/i18n.ts";
 import {onLoadFailure} from "../src/data/failures.ts";
 import {asc, count, type Entity, Model, type Order, type Ref} from "../src/data/model.ts";
 import {Query} from "../src/data/query.ts";
-import {ApiError} from "../src/data/api.ts";
+import {ApiError} from "./rest.ts";
 
 const t = lexicon({
     en_US: {edit: "Edit", editorCard: {submit: "Save"}, rows: "Export ${count|numberFormat} rows of ${list.name}"},

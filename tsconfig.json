@@ -20,12 +20,16 @@
     "verbatimModuleSyntax": true,
     "allowImportingTsExtensions": true,
     "noEmit": true,
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "customConditions": [
+      "juis-source"
+    ]
   },
   "include": [
     "src",
     "tools",
-    "test"
+    "test",
+    "examples"
   ],
   "exclude": [
     "test/reads"

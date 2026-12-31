@@ -1,7 +1,7 @@
 # JuiS
 
 A small, typed toolkit for web applications that are driven by their data model: signals, components, a router, a
-REST data layer, and one place where each model says how it is shown. No virtual DOM, no compiler, no runtime
+data layer for any server, and one place where each model says how it is shown. No virtual DOM, no compiler, no runtime
 dependencies.
 
 JuiS is written to make mistakes hard. What can be checked by the compiler is; what only shows while the program
@@ -18,7 +18,7 @@ Until it is on npm, install the built package of a [release](https://github.com/
 its address:
 
 ```sh
-npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.9/juis-2.0.0-alpha.9.tgz
+npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.10/juis-2.0.0-alpha.10.tgz
 ```
 
 npm 12 fetches from an address outside the registry only where a project asks for it: put `allow-remote=root` in
@@ -132,7 +132,7 @@ A model is declared from the type of its entity. Every field of the type has to 
 its type asks for, and nothing else can be; a field that is missing, unknown or of the wrong kind does not compile.
 
 ```ts
-import {api, asc, type Entity, eq, every, ge, Model, Query, type Ref} from "juis/data";
+import {asc, type Entity, eq, every, ge, Model, Query, type Ref} from "juis/data";
 
 interface Contact extends Entity {
     name: string | null;
@@ -254,7 +254,7 @@ h("button", {type: "button", disabled: () => pay.busy.value, onclick: () => pay.
 
 A model is not a database table. It is anything the server sends that can be told apart by an id, stored or worked out
 for the one who asks: a standing in a league, a quote, the totals of a month, a summary of a customer. Declare those as
-models too, also when they are only read and come from an endpoint of their own. As plain data from `api.request` they
+models too, also when they are only read and come from an endpoint of their own. As plain data from a request of its own they
 would be another copy in every view, without references, labels, cells or lists that follow their options, and each
 application would end up writing its own way of fetching and keeping them.
 
@@ -293,9 +293,8 @@ const ExchangeRate = new ReadOnlyModel<ExchangeRate>("ExchangeRate", "exchange-r
   server stores and only others change. What is based on a model that is itself based on others follows those too.
 - **An id** is often that of something else, or a key. It is a number unless the entity says otherwise, with
   `ReadOnlyEntity<string>` or `Entity<string>` in its type and `id: "string"` in its fields.
-- **What it takes of the server** is an `id` in each row and the first two requests [below](#what-the-server-has-to-speak):
-  a list at the path and one of them at `<path>/<id>`. What an endpoint wants to know besides goes in the `query` of the
-  options of a `Query`.
+- **What it takes of the adapter** is `list` and `get`, see [below](#the-server-is-reached-through-an-adapter). What an
+  endpoint wants to know besides is an option that the application adds.
 - **What has an id of its own is a reference**, `{to: "Contact"}`, and not a number that a view looks up. What has none,
   as the days of a history, is `"json"`.
 
@@ -306,8 +305,8 @@ const summary = CustomerSummary.follow(() => customerId.value, page);
 page.add(h("p", () => summary.value ? `${summary.value.unpaid} unpaid` : "…"));
 ```
 
-`value` is undefined until the entity is here, and when the server does not have it. It is never the one of an earlier
-id. `loading` and `error` are there as on a `Query`.
+`value` is undefined until the entity is here, and when the server does not have it, which is an answer and no error:
+`loading` is then false. It is never the one of an earlier id. `loading` and `error` are there as on a `Query`.
 
 #### When the server says that something changed
 
@@ -323,28 +322,77 @@ ones, and in the entities that come back only the fields with another value run 
 when it is shown again. An entity that is only reached through a reference and is in no list and not followed is left
 as it is.
 
-`api.request` is left for what has no identity: a command that is not the save of an entity, and an answer to one
-question that nobody else will ask, as a price for what is typed in a form.
+What has no identity goes past JuiS, through the requests of the application: a command that is not the save of an
+entity, and an answer to one question that nobody else will ask, as a price for what is typed in a form.
 
-### What the server has to speak
+### The server is reached through an adapter
 
-The data layer speaks one REST dialect, under `/api`. In outline:
+JuiS makes no request. It knows which entities are needed, what is changed in them and when they may be others; the
+application says how that is asked of its server, with one adapter for all of it. Addresses, headers, signing in, trying
+again and the format of an answer are all in there.
 
-| Request                     | Meaning                                                                              |
-|-----------------------------|--------------------------------------------------------------------------------------|
-| `GET <path>`                | A list. Answer: `{data: [...], metadata: {totalCount, aggregations}}`                |
-| `GET <path>/<id>`           | One entity. Answer: `{data: {...}}`                                                  |
-| `POST <path>`               | Creates an entity from the fields in the body                                        |
-| `PATCH <path>/<id>`         | Changes the fields in the body, and no others                                        |
-| `DELETE <path>/<id>`        | Deletes an entity                                                                    |
-| `POST <path>/<id>/<field>`  | Uploads the file of a field, as the multipart form field `file`                      |
+```ts
+import {type Adapter, connect, type Row} from "juis/data";
 
-A `ReadOnlyModel` needs the first two. The id in an address is URL-encoded, which matters where ids are texts.
+const adapter: Adapter = {
+    async list(model, {filter, orderBy, search, firstRow, maxRows = 100, aggregates}) {
+        if (filter || search || firstRow || orderBy.length > 0 || aggregates.length > 0) {
+            throw new Error(`The server cannot narrow or sort a list of ${model.name} yet`);
+        }
+        const rows = await send<Row[]>("GET", model.path);
+        return {rows: rows.slice(0, maxRows), total: rows.length};
+    },
+    async get(model, ids) {
+        return send<Row[]>("GET", `${model.path}?ids=${ids.map(encodeURIComponent).join()}`);
+    },
+};
+connect(adapter); // once, before anything is shown
+```
 
-A list is narrowed by request headers: `Where` (the filter as JSON), `Order-By`, `First-Row`, `Max-Rows`,
-`Suggestion-Filter` (a text search) and `aggregations`. An error is answered as `{error: "what went wrong"}`.
-`api.headers` are sent with every request, for a token. A read is tried again after a network failure, a write is
-not.
+`send` is a function of the application. The package has a whole adapter to copy and change in
+[examples/rest](examples/rest): a resource for each model, lists that are narrowed by headers, files, and the commands
+beside it. It is an example and cannot be imported.
+
+| Operation                             | What is asked of it                                                              |
+|---------------------------------------|----------------------------------------------------------------------------------|
+| `list(model, request)`                | `{rows, total, aggregates}`. `total` counts what is not in `rows` too. All of the request holds, and what cannot be done is an error: a filter that is left out would show the wrong rows |
+| `get(model, ids)`                     | The rows with the ids, in any order. One that does not exist is left out, and is no error |
+| `create?(model, values, extras)`      | The new row, with its id                                                         |
+| `change?(model, id, changes, extras)` | Changes what is in `changes` and nothing else, and gives the whole row as it is afterwards |
+| `delete?(model, id)`                  | Done when the entity is gone, also if it was already                             |
+| `upload?(model, id, field, file)`     | Keeps the file that was chosen for the field, and gives the row as it is afterwards |
+
+- **The last four are for a `Model`.** An application that only reads leaves them out.
+- **`model`** has the `name`, the `path` it was declared with, which JuiS makes nothing of, and the `fields`.
+- **Values are written in one way**, in both directions: a `date` as `"2026-12-31"`, a `timestamp` as ISO 8601, a
+  reference as an id or a whole row, no value as `null`. An adapter whose server writes them in another way converts them
+  by the `kind` of the field.
+- **The filter is a tree** of `{kind: "every", of: […]}`, `{kind: "compare", field, operator, value}` and so on, see the
+  type `Condition`. It is not there when every row is asked for, and a list of no rows is not asked for at all.
+- **What an owned child in `changes` looks like**: its id with its changes when it changed, its id alone when it did not,
+  no id when it is new. One that is not listed is gone.
+- **What fails is thrown** as an `Error` with a message that can be shown. Trying again is up to the adapter, and what
+  writes must not be sent twice.
+
+An answer that is not what an adapter gives is refused where it comes in, with the operation and the model in the message.
+
+What a server takes besides is added to the options by the application. The compiler then knows it wherever a list is
+asked for or an entity saved, and the adapter gets it as `extras`:
+
+```ts
+declare module "juis/data" {
+    interface ListExtras {
+        query?: Record<string, string>;
+    }
+
+    interface SaveExtras {
+        reason?: string;
+    }
+}
+
+new Query(Bill, () => ({maxRows: 50, query: {period: "2026"}}), list);
+await bill.save({reason: "Wrong amount"});
+```
 
 ## Presentation
 

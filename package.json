@@ -1,13 +1,14 @@
 {
   "name": "juis",
-  "version": "2.0.0-alpha.9",
-  "description": "A small typed toolkit for model-driven web applications: signals, components, routing and a REST data layer",
+  "version": "2.0.0-alpha.10",
+  "description": "A small typed toolkit for model-driven web applications: signals, components, routing and a data layer for any server",
   "license": "MIT",
   "repository": "github:catatafishen/juis",
   "type": "module",
   "private": true,
   "files": [
     "dist",
+    "examples",
     "src",
     "skills"
   ],
@@ -44,7 +45,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "check": "tsc -p tsconfig.json",
-    "test": "node --test \"test/*.test.ts\"",
+    "test": "node --conditions=juis-source --test \"test/*.test.ts\"",
     "prepack": "npm run build"
   },
   "peerDependencies": {

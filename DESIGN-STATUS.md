@@ -71,10 +71,16 @@ Documented as they are when the documentation is written.
   the place of the three of the old JuiS (`juis-commons`, `juis-router`, `juis-components`). Until it is
   on npm, a tag makes CI attach the packed package to a GitHub release, which an application installs by its
   address.
+- **The adapter**: JuiS makes no request and has no opinion of how a server is asked. The application gives one adapter,
+  with `connect`, of six operations on models: `list`, `get`, `create`, `change`, `delete` and `upload`, of which one that
+  only reads has the first two. Filters are a documented tree, values are written in one way, a missing entity is a row that is left
+  out, and answers are checked where they come in. What only one server has, as reports and exports, is no operation: the
+  application asks for it itself. Options of an application are declared in `ListExtras` and `SaveExtras`. An adapter for a
+  REST server is in `examples/rest`, to copy, and its tests are those of the data layer.
 - **Documentation**: the README has the mental model, an example of each part and the commands. The skill for
   coding agents (`skills/juis/SKILL.md`) has the rules and recipes, and ships with the package. The examples of
   both are in `test/docs`, where the type check reads them.
-- **One application per page**: `api`, the language, `presentDefaults`, `onMisuse` and `onUnknownField` are one per
+- **One application per page**: the adapter, the language, `presentDefaults`, `onMisuse` and `onUnknownField` are one per
   page.
 - **Tooling**: esbuild to bundle, TypeScript for the type check only, tests on Node's test runner, few dependencies.
 

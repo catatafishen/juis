@@ -1,9 +1,10 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {building, computed, effect, once} from "../src/core/signals.ts";
-import type {Json} from "../src/data/api.ts";
+import type {Json} from "../src/data/json.ts";
 import {eq, every, ge, isIn} from "../src/data/filter.ts";
 import {asc, count, desc, type Entity, type Field, type ListOptions, loadAndRead, Model, onUnknownField, type Ref, readsUnsaved, sum} from "../src/data/model.ts";
+import {exportRows, sent} from "./rest.ts";
 
 interface Contact extends Entity {
     name: string | null;
@@ -38,6 +39,9 @@ interface Call {
     form?: FormData;
 }
 
+/** What the server answers for an entity that it does not have. */
+const missing = {error: "Not there"};
+
 /** Answers the requests with the given responses, in order, and records what was asked. */
 function serverAnswering(...responses: Json[]): Call[] {
     const calls: Call[] = [];
@@ -49,7 +53,8 @@ function serverAnswering(...responses: Json[]): Call[] {
             body: typeof init!.body === "string" ? JSON.parse(init!.body) as Json : undefined,
             ...init!.body instanceof FormData && {form: init!.body},
         });
-        return Promise.resolve(new Response(JSON.stringify(responses.shift())));
+        const response = responses.shift();
+        return Promise.resolve(new Response(JSON.stringify(response), {status: response === missing ? 404 : 200}));
     };
     return calls;
 }
@@ -242,7 +247,7 @@ test("a list sends paging, order and filter in headers and returns entities", as
 
 test("a filter on a relation compares the id", () => {
     const contact = Contact.ingest({id: 90, name: "Ada"});
-    assert.equal(eq(Bill.fields.contact, contact).toString(), `{"f1":"contact.id","o":"=","v":90}`);
+    assert.deepEqual(sent(eq(Bill.fields.contact, contact)), {f1: "contact.id", o: "=", v: 90});
 });
 
 test("a deleted entity is marked and changes the revision of its model", async () => {
@@ -310,7 +315,7 @@ test("a path that is written in the code is checked when it is compiled", () => 
     const bill = Bill.ingest({id: 77, number: 7, contact: null, items: [{id: 78, price: 5}, {id: 79, price: 8}]});
     const prices: (number | null | undefined)[] = Bill.fieldAt("items.price").get(bill);
     assert.deepEqual(prices, [5, 8]);
-    assert.deepEqual(eq(Bill.fieldAt("items.price"), 8).json, {f1: "items.price", o: "=", v: 8});
+    assert.deepEqual(sent(eq(Bill.fieldAt("items.price"), 8)), {f1: "items.price", o: "=", v: 8});
     // @ts-expect-error an item has no name
     assert.throws(() => Bill.fieldAt("items.name"));
     // @ts-expect-error a bill has no customer
@@ -440,7 +445,7 @@ test("an export asks for the rows of a list as a file with the chosen columns", 
         return Promise.resolve(new Response("a file", {headers: {"content-disposition": 'attachment; filename="bills.html"'}}));
     };
     const {number, date} = Bill.fields;
-    const file = await Bill.export({
+    const file = await exportRows(Bill, {
         format: "html",
         filter: eq(number, 7),
         orderBy: [desc(date)],
@@ -458,7 +463,7 @@ test("an export asks for the rows of a list as a file with the chosen columns", 
     assert.equal(decodeURI(headers["order-by"]!), "date desc");
     assert.ok(headers.where);
 
-    await Bill.export({format: "csv", columns: [{field: number, title: "Number"}, {field: date}]});
+    await exportRows(Bill, {format: "csv", columns: [{field: number, title: "Number"}, {field: date}]});
     assert.equal(headers["column-names"], undefined);
 });
 
@@ -523,7 +528,7 @@ test("a field that only the server has is filtered by, is found by its name, and
     const Report = new Model<Report>("Report", "reports", {quantity: "number"});
     const ticketDate = Report.serverField("ticket.date", "date");
     const date: Date | null = new Date("2026-03-01T00:00:00Z");
-    assert.deepEqual(ge(ticketDate, date).json, {f1: "ticket.date", o: ">=", v: "2026-03-01T00:00:00.000Z"});
+    assert.deepEqual(sent(ge(ticketDate, date)), {f1: "ticket.date", o: ">=", v: "2026-03-01T00:00:00.000Z"});
     assert.equal(Report.findField("ticket.date"), ticketDate);
     const row = Report.ingest({quantity: 3});
     assert.ok(row.id < 0);
@@ -920,7 +925,7 @@ test("a reference that could not be loaded is asked for again, and one that the 
     const bill = Bill.ingest({id: 840, contact: 841, items: []});
     globalThis.fetch = () => Promise.reject(new Error("offline"));
     await assert.rejects(bill.contact!.loadIfNeeded());
-    const calls = serverAnswering({data: [], metadata: {totalCount: 0}});
+    const calls = serverAnswering(missing);
     const error = console.error;
     console.error = () => undefined;
     const readAgain = () => computed(() => bill.contact!.loaded).value;
@@ -938,7 +943,7 @@ test("a reference that could not be loaded is asked for again, and one that the 
 
 test("a reference that is not loaded is read where it is read again, and anywhere else that is an error", async () => {
     const bill = Bill.ingest({id: 845, contact: 846, items: []});
-    const calls = serverAnswering({data: [{id: 846, name: "Ada"}], metadata: {totalCount: 1}});
+    const calls = serverAnswering({data: {id: 846, name: "Ada"}});
     const contact = bill.contact!;
     assert.equal(contact.isLoaded, false);
     assert.equal(calls.length, 0);
@@ -956,7 +961,7 @@ test("a reference that is not loaded is read where it is read again, and anywher
 test("code that runs once reads through references after they are fetched, and goes on without one that is not there", async () => {
     const bill = Bill.ingest({id: 847, contact: 848, items: []});
     const gone = Bill.ingest({id: 849, contact: 850, items: []});
-    const calls = serverAnswering({data: [{id: 848, name: "Bo"}], metadata: {totalCount: 1}}, {data: [], metadata: {totalCount: 0}});
+    const calls = serverAnswering({data: {id: 848, name: "Bo"}}, missing);
     assert.equal(await loadAndRead(() => bill.contact?.loaded?.name), "Bo");
     assert.equal(await loadAndRead(() => bill.contact?.loaded?.name), "Bo");
     assert.equal(calls.length, 1);
@@ -986,7 +991,7 @@ test("what an entity owns is saved through it, and takes nothing else of the own
 });
 
 test("a day is compared as its midnight in UTC, whatever the clock of the user is", () => {
-    assert.deepEqual(ge(Bill.fields.date, new Date(2026, 11, 30)).json, {f1: "date", o: ">=", v: "2026-12-30T00:00:00.000Z"});
+    assert.deepEqual(sent(ge(Bill.fields.date, new Date(2026, 11, 30))), {f1: "date", o: ">=", v: "2026-12-30T00:00:00.000Z"});
 });
 
 test("the answer to a question that was asked before a save does not undo the save", async () => {
@@ -1203,7 +1208,7 @@ test("entities with texts as ids are fetched by them, together and one by one", 
     calls = serverAnswering({data: {id: "a/b", name: "Odder"}});
     await other.currency!.reload();
     assert.equal(calls[0]!.url, "/api/currencies/a%2Fb");
-    assert.deepEqual(eq(Rate.fields.currency, rates.currency!).json, {f1: "currency.id", o: "=", v: "SEK"});
+    assert.deepEqual(sent(eq(Rate.fields.currency, rates.currency!)), {f1: "currency.id", o: "=", v: "SEK"});
 });
 
 test("a new entity whose ids are texts gets the one that the server gives it", async () => {

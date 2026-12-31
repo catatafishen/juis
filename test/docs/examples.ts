@@ -7,7 +7,8 @@ import {
     Component, each, h, isAt, keyed, lazyRoute, link, route, type RouteContext, type RoutedView, router, startRouting,
 } from "../../src/ui.ts";
 import {
-    api, asc, type Entity, eq, every, ge, loadAndRead, Model, onLoadFailure, Query, type ReadOnlyEntity, ReadOnlyModel, type Ref,
+    type Adapter, asc, connect, type Entity, eq, every, ge, loadAndRead, Model, onLoadFailure, Query, type ReadOnlyEntity, ReadOnlyModel, type Ref,
+    type Row,
 } from "../../src/data.ts";
 import {cellOf, labelOf, present} from "../../src/present.ts";
 import {language, lexicon} from "../../src/i18n.ts";
@@ -76,7 +77,27 @@ export function customerPage(customerId: () => number): Component {
     return page;
 }
 
-api.headers.Authorization = "Bearer …";
+const send = async <Answer>(method: string, address: string): Promise<Answer> => {
+    const response = await fetch(`/api/${address}`, {method});
+    if (!response.ok) {
+        throw new Error(await response.text());
+    }
+    return await response.json() as Answer;
+};
+
+const adapter: Adapter = {
+    async list(model, {filter, orderBy, search, firstRow, maxRows = 100, aggregates}) {
+        if (filter || search || firstRow || orderBy.length > 0 || aggregates.length > 0) {
+            throw new Error(`The server cannot narrow or sort a list of ${model.name} yet`);
+        }
+        const rows = await send<Row[]>("GET", model.path);
+        return {rows: rows.slice(0, maxRows), total: rows.length};
+    },
+    async get(model, ids) {
+        return send<Row[]>("GET", `${model.path}?ids=${ids.map(encodeURIComponent).join()}`);
+    },
+};
+connect(adapter);
 
 const t = lexicon({
     en_US: {save: "Save", bills: {title: "Unpaid bills", count: "${count|numberFormat} bills"}},

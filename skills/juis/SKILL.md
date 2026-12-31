@@ -52,10 +52,10 @@ sources under `node_modules/juis/src` are documented and are the reference.
 12. **Everything the server sends that has an id is a `Model`**, also what it works out and never stores: a standing,
     a quote, a summary. The id may be that of something else, or a text (`Entity<string>` with `id: "string"`). What is
     never saved from here is a `ReadOnlyModel` of `ReadOnlyEntity`, and its `basedOn` names the models that the server
-    works it out from. Do not fetch such data with `api.request` into a signal, and do not write a class that fetches
+    works it out from. Do not fetch such data with a request of your own into a signal, and do not write a class that fetches
     and keeps it: if `Query`, `Model.follow` and `Model.changed` do not seem to be enough, that is a finding for JuiS and not a reason to go
-    round it. When you add an endpoint, give each row an `id` and serve a list at the path and one at `<path>/<id>`.
-    `api.request` is for commands, and for an answer to one question that nobody else will ask.
+    round it. When you add an endpoint, give each row an `id` and serve what `list` and `get` of
+    the adapter ask for. A request of your own is for commands, and for an answer to one question that nobody else will ask.
 13. **What a row refers to is a `Ref`**, not a number that the view looks up.
 14. **An empty list is not yet "there is nothing"**: rows are empty before the server has answered too. Say that there is
     nothing only for `query.isAnswered.value && query.rows.value.length === 0`.
@@ -70,6 +70,10 @@ sources under `node_modules/juis/src` are documented and are the reference.
     outside of the router follows the address and never the view: `isAt("/bills/*")` for the current item of a menu,
     `pages.paramsOf("/customers/:id/*")?.id` for a parameter, `context.rest()` inside a view. Do not compare
     `currentPath.value` with `startsWith`.
+18. **How the server is asked is in the adapter of the application and nowhere else**: the object given to `connect`. Look
+    there before you add an endpoint or an option. Another option for a list or a save is declared in `ListExtras` or
+    `SaveExtras` and read there. An adapter never leaves out a part of a request that it cannot do: it throws. It
+    gives `get` without the rows that do not exist, and throws for nothing else than failures.
 
 ## When JuiS throws
 
@@ -93,6 +97,8 @@ sources under `node_modules/juis/src` are documented and are the reference.
 | a router takes the context that the view was given | Rule 17: hand on `context` itself, from a route whose pattern ends in `/*` |
 | `isAt(…)` has a parameter                        | Rule 17: `pages.paramsOf(pattern)`                                         |
 | an entity is not loaded, and `loaded` was read   | The code runs once: `await ref.loadIfNeeded()` or `await loadAndRead(…)`   |
+| the adapter gave something for a model          | The adapter converts the answer of the server: rows with ids, and a total  |
+| the adapter has no `change` or another operation | Add it to the adapter, or make it a `ReadOnlyModel`                        |
 
 ## Recipes
 

@@ -1,58 +1,39 @@
-import type {Json} from "./api.ts";
+import type {Comparison, Condition, ConditionValue, FieldInfo} from "./adapter.ts";
 import {type EntityId, Field, type Ref} from "./model.ts";
 
-type Condition = { f1: string; o: string; v: Json } | { f1: string; o: string; f2: string }
-    | { l: FilterJson; o: "and" | "or"; r: FilterJson };
-type FilterJson = boolean | Condition;
-
-/** A condition on the rows of a list, in the form the server reads from the `Where` header. */
+/** Which rows of a list are asked for. It is made with the functions below, as `eq(Bill.fields.paid, false)`. */
 export class Filter {
-    static readonly all = new Filter(true);
-    static readonly none = new Filter(false);
-    readonly json: FilterJson;
+    static readonly all = new Filter(undefined);
+    static readonly none = new Filter(undefined, true);
+    /** What the rows have to fit, as an adapter is given it. Undefined for all of them, and for none. */
+    readonly condition: Condition | undefined;
+    /** Whether no row can fit. The server is then not asked. */
+    readonly isNone: boolean;
 
-    constructor(json: FilterJson) {
-        this.json = json;
-    }
-
-    toString(): string {
-        return JSON.stringify(this.json);
+    constructor(condition: Condition | undefined, isNone = false) {
+        this.condition = condition;
+        this.isNone = isNone;
     }
 }
 
-function both(one: Filter, other: Filter): Filter {
-    if (one.json === false || other.json === true) {
-        return one;
-    }
-    if (one.json === true || other.json === false) {
-        return other;
-    }
-    return new Filter({l: one.json, o: "and", r: other.json});
+function combined(kind: "every" | "some", filters: readonly Filter[]): Filter {
+    const conditions = filters.flatMap(({condition}) => condition?.kind === kind ? condition.of : condition ?? []);
+    return new Filter(conditions.length > 1 ? {kind, of: conditions} : conditions[0]);
 }
 
-function either(one: Filter, other: Filter): Filter {
-    if (one.json === true || other.json === false) {
-        return one;
-    }
-    if (one.json === false || other.json === true) {
-        return other;
-    }
-    return new Filter({l: one.json, o: "or", r: other.json});
-}
+/** Of a reference, the id is what is compared. */
+const compared = (field: Field): FieldInfo =>
+    field.isRelation ? {name: `${field.name}.id`, kind: field.target.id.kind} : infoOf(field);
+export const infoOf = ({name, kind}: FieldInfo): FieldInfo => ({name, kind});
 
-function toJson(value: unknown, field: Field): Json {
-    if (Array.isArray(value)) {
-        return value.map(each => toJson(each, field));
-    }
+function valueOf(value: unknown, field: Field): ConditionValue {
     if (value instanceof Date) {
-        // The server reads a text to compare as a point in time. A day has none, and is compared as its midnight in
-        // UTC: the day of the user's clock, which the moment of its midnight is not east or west of Greenwich
-        return field.kind === "date" ? `${field.toJson(value) as string}T00:00:00.000Z` : value.toISOString();
+        return (field.kind === "date" ? field.toJson(value) : value.toISOString()) as string;
     }
     if (typeof value === "object" && value !== null && "id" in value) {
         return value.id as EntityId;
     }
-    return (value ?? null) as Json;
+    return (value ?? null) as ConditionValue;
 }
 
 /** Of a field that has many values, one of them. */
@@ -69,43 +50,45 @@ export type Operand<Value> = One<Value> | (NonNullable<One<Value>> extends Ref<i
  * `lt(Product.fields.stockQuantity, Product.fields.minimumQuantity)` is the products with less in stock than their
  * minimum. Whether a field has a value at all is asked with {@link isNull} and {@link notNull}.
  */
-const condition = (operator: string) =>
-    <Owner, Value>(field: Field<Owner, Value>, value: NonNullable<Operand<Value>> | Field<Owner, Value>): Filter => {
-        const f1 = field.isRelation ? `${field.name}.id` : field.name;
-        return new Filter(value instanceof Field ? {f1, o: operator, f2: value.name} : {f1, o: operator, v: toJson(value, field)});
-    };
+const comparison = (operator: Comparison) =>
+    <Owner, Value>(field: Field<Owner, Value>, value: NonNullable<Operand<Value>> | Field<Owner, Value>): Filter =>
+        new Filter(value instanceof Field
+            ? {kind: "compareFields", field: compared(field), operator, other: compared(value)}
+            : {kind: "compare", field: compared(field), operator, value: valueOf(value, field)});
 
-export const eq = condition("=");
-export const ne = condition("!=");
-export const gt = condition(">");
-export const ge = condition(">=");
-export const lt = condition("<");
-export const le = condition("<=");
-export const like = condition("~");
-export const isNull = <Owner, Value>(field: Field<Owner, Value>): Filter => new Filter({
-    f1: field.name,
-    o: "=",
-    v: null
-});
-export const notNull = <Owner, Value>(field: Field<Owner, Value>): Filter => new Filter({
-    f1: field.name,
-    o: "!=",
-    v: null
-});
+export const eq = comparison("=");
+export const ne = comparison("!=");
+export const gt = comparison(">");
+export const ge = comparison(">=");
+export const lt = comparison("<");
+export const le = comparison("<=");
+/** The rows that have the text in the field, in capitals or not. */
+export const like = <Owner, Value>(field: Field<Owner, Value>, value: string | number): Filter =>
+    new Filter({kind: "contains", field: infoOf(field), value});
+export const isNull = <Owner, Value>(field: Field<Owner, Value>): Filter =>
+    new Filter({kind: "compare", field: infoOf(field), operator: "=", value: null});
+export const notNull = <Owner, Value>(field: Field<Owner, Value>): Filter =>
+    new Filter({kind: "compare", field: infoOf(field), operator: "!=", value: null});
 /** The rows whose date is in a month of any year, where January is 1. */
 export const inMonth = <Owner>(field: Field<Owner, Date | null | undefined>, month: number): Filter =>
-    new Filter({f1: field.name, o: "month", v: month});
+    new Filter({kind: "month", field: infoOf(field), value: month});
 /** The rows whose date is on a day of any month, where the first day is 1. */
 export const onDay = <Owner>(field: Field<Owner, Date | null | undefined>, day: number): Filter =>
-    new Filter({f1: field.name, o: "day", v: day});
+    new Filter({kind: "day", field: infoOf(field), value: day});
+/** The rows whose value is one of these. Without any values that is no row. */
 export const isIn = <Owner, Value>(field: Field<Owner, Value>, values: readonly (Operand<Value> | EntityId)[]): Filter =>
-    new Filter({f1: field.isRelation ? `${field.name}.id` : field.name, o: "in", v: toJson(values, field)});
+    values.length > 0 ? new Filter({kind: "in", field: compared(field), values: values.map(value => valueOf(value, field))}) : Filter.none;
 /** The rows with one of the ids. */
-export const idIn = (ids: readonly EntityId[]): Filter => new Filter({f1: "id", o: "in", v: [...ids]});
+export const idIn = (ids: readonly EntityId[]): Filter =>
+    ids.length > 0 ? new Filter({kind: "in", field: {name: "id", kind: typeof ids[0] as "number" | "string"}, values: ids}) : Filter.none;
 /** As {@link isIn}, but no values at all leave every row. */
 export const isInOrAny = <Owner, Value>(field: Field<Owner, Value>, values: readonly (Operand<Value> | EntityId)[]): Filter =>
     values.length > 0 ? isIn(field, values) : Filter.all;
 /** The rows that every one of the filters leaves. */
-export const every = (...filters: Filter[]): Filter => filters.reduce((all, filter) => both(all, filter), Filter.all);
+export const every = (...filters: Filter[]): Filter =>
+    filters.some(filter => filter.isNone) ? Filter.none : combined("every", filters);
 /** The rows that at least one of the filters leaves. */
-export const some = (...filters: Filter[]): Filter => filters.reduce((any, filter) => either(any, filter), Filter.none);
+export const some = (...filters: Filter[]): Filter => {
+    const possible = filters.filter(filter => !filter.isNone);
+    return possible.length === 0 ? Filter.none : possible.some(filter => !filter.condition) ? Filter.all : combined("some", possible);
+};

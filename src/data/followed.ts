@@ -1,5 +1,5 @@
 import {batch, computed, signal} from "../core/signals.ts";
-import {ApiError} from "./api.ts";
+import {NotFoundError} from "./adapter.ts";
 import {loadFailed} from "./failures.ts";
 import type {AnyEntity, EntityObject, IdOf, ReadOnlyModel} from "./model.ts";
 
@@ -31,9 +31,11 @@ export class Followed<T extends AnyEntity> {
             model.revision.track();
             const request = ++this.#lastRequest;
             const settle = (error?: unknown) => batch(() => {
-                this.error.value = error;
+                const isGone = error instanceof NotFoundError;
+                // That there is none is an answer, which the page shows, and no failure
+                this.error.value = isGone ? undefined : error;
                 this.loading.value = false;
-                isMissing.value = error instanceof ApiError && error.status === 404 ? wanted : undefined;
+                isMissing.value = isGone ? wanted : undefined;
             });
             if (wanted !== this.#lastId) {
                 // What went wrong with another one says nothing about this one
@@ -49,7 +51,9 @@ export class Followed<T extends AnyEntity> {
             model.fetch(wanted).then(() => request === this.#lastRequest && settle(), (error: unknown) => {
                 if (request === this.#lastRequest) {
                     settle(error);
-                    loadFailed(error, `${model.name} ${wanted}`);
+                    if (!(error instanceof NotFoundError)) {
+                        loadFailed(error, `${model.name} ${wanted}`);
+                    }
                 }
             });
         });
