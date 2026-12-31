@@ -50,15 +50,24 @@ type ElementProps<E> = {
     style?: Record<string, Reactive<string | null | undefined>>;
 } & GlobalAttributes & ElementAttributes<E> & { [Name in `data-${string}` | `aria-${string}`]?: Reactive<Attribute> };
 
+/** Lets a stylesheet tell the elements of the application from markup it only displays, such as a template. */
+const MARK = "juis";
+
 /** Set as a property of the element: the attribute of the same name only gives the initial state. */
 const ELEMENT_PROPERTIES = new Set(["value", "checked", "disabled", "selected"]);
 
+/** The tag and the classes of each spec: a table asks for the same few for every row. */
+const specs = new Map<string, { tag: string; classes: string }>();
+
 function createElement<E extends HTMLElement>(spec: string): E {
-    const [tag, ...classes] = spec.split(".");
-    const element = document.createElement(tag!) as E;
-    if (classes.length > 0) {
-        element.className = classes.join(" ");
+    let parts = specs.get(spec);
+    if (!parts) {
+        const [tag, ...classes] = spec.split(".");
+        parts = {tag: tag!, classes: [...new Set([...classes.filter(Boolean), MARK])].join(" ")};
+        specs.set(spec, parts);
     }
+    const element = document.createElement(parts.tag) as E;
+    element.className = parts.classes;
     return element;
 }
 
@@ -70,6 +79,37 @@ function setAttribute(element: HTMLElement, name: string, value: Attribute): voi
     } else {
         element.setAttribute(name, value === true ? "" : String(value));
     }
+}
+
+type Shown = Component | Node;
+const nodeOf = (item: Shown): Node => item instanceof Component ? item.el : item;
+
+/** The indexes of the most numbers that rise from one to the next, among them the one at `fixed` if there is one. */
+function longestRising(numbers: readonly number[], fixed: number): Set<number> {
+    /** For each length, the index where the run of that length ends that has the smallest end. */
+    const ends: number[] = [];
+    const before: number[] = [];
+    numbers.forEach((number, index) => {
+        if (fixed >= 0 && index !== fixed && index < fixed !== number < numbers[fixed]!) {
+            return;
+        }
+        let [low, high] = [0, ends.length];
+        while (low < high) {
+            const middle = (low + high) >> 1;
+            if (numbers[ends[middle]!]! < number) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        before[index] = ends[low - 1] ?? -1;
+        ends[low] = index;
+    });
+    const rising = new Set<number>();
+    for (let index = ends.at(-1) ?? -1; index >= 0; index = before[index]!) {
+        rising.add(index);
+    }
+    return rising;
 }
 
 /** The function child that is being called, which the components it makes belong to. */
@@ -99,21 +139,25 @@ export const keptByCaller = <T>(make: () => T): T => makeFor(undefined, make);
  */
 export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
     readonly el: E;
-    readonly #children = new Set<Component>();
+    // A page has thousands of components and most have none of these, so each is made when it is needed
+    #children: Set<Component> | undefined;
     /** The children that were taken out. They are still destroyed with this component. */
-    readonly #removed = new Set<Component>();
-    readonly #effects = new Set<Effect>();
-    readonly #cleanups: (() => void)[] = [];
-    readonly #leaves: (() => void)[] = [];
+    #removed: Set<Component> | undefined;
+    #effects: Effect[] | undefined;
+    #cleanups: (() => void)[] | undefined;
+    #leaves: (() => void)[] | undefined;
     readonly #maker = makingFor;
     #attached = false;
     #destroyed = false;
 
     constructor(element: E | TagSpec) {
         super();
-        this.el = typeof element === "string" ? createElement(element) : element;
-        // Lets a stylesheet tell the elements of the application from markup it only displays, such as a template
-        this.el.classList.add("juis");
+        if (typeof element === "string") {
+            this.el = createElement(element);
+        } else {
+            this.el = element;
+            element.classList.add(MARK);
+        }
     }
 
     /** Puts `root` into the document, which starts the effects of everything in it. */
@@ -152,25 +196,31 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
      * somewhere else, and it is destroyed with this component unless it was.
      */
     detach(child: Component): void {
-        if (this.#children.delete(child)) {
-            this.#removed.add(child);
+        if (this.#children?.delete(child)) {
+            (this.#removed ??= new Set()).add(child);
             child.el.remove();
             child.#setAttached(false);
         }
     }
 
     set(props: Props<E>): this {
-        const {class: classes, style, ...others} = props as Props;
+        const {class: classes, style} = props as Props;
         if (typeof classes === "string") {
             // No class at all is a text too, as where a class is there under a condition
             this.el.classList.add(...classes.split(" ").filter(Boolean));
         } else {
-            Object.entries(classes ?? {}).forEach(([name, on]) =>
-                this.#bind(on, isOn => this.el.classList.toggle(name, !!isOn)));
+            for (const name in classes) {
+                this.#bind(classes[name], isOn => this.el.classList.toggle(name, !!isOn));
+            }
         }
-        Object.entries(style ?? {}).forEach(([name, value]) => this.#bind(value, styleValue =>
-            styleValue ? this.el.style.setProperty(name, styleValue) : this.el.style.removeProperty(name)));
-        for (const [key, value] of Object.entries(others)) {
+        for (const name in style) {
+            this.#bind(style[name], styleValue =>
+                styleValue ? this.el.style.setProperty(name, styleValue) : this.el.style.removeProperty(name));
+        }
+        for (const [key, value] of Object.entries(props)) {
+            if (key === "class" || key === "style") {
+                continue;
+            }
             if (key.startsWith("on") && typeof value === "function") {
                 this.el.addEventListener(key.slice(2), value as EventListener);
             } else {
@@ -189,12 +239,12 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
         if (!this.#attached) {
             effect.pause();
         }
-        this.#effects.add(effect);
+        (this.#effects ??= []).push(effect);
         return effect;
     }
 
     onDestroy(cleanup: () => void): void {
-        this.#cleanups.push(cleanup);
+        (this.#cleanups ??= []).push(cleanup);
     }
 
     /**
@@ -202,7 +252,7 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
      * not go on behind a view that is kept but not shown, such as a camera.
      */
     onLeave(left: () => void): void {
-        this.#leaves.push(left);
+        (this.#leaves ??= []).push(left);
     }
 
     destroy(): void {
@@ -210,21 +260,29 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
             return;
         }
         if (this.#attached) {
-            this.#leaves.forEach(left => left());
+            this.#leaves?.forEach(left => left());
         }
         this.#destroyed = true;
-        this.#effects.forEach(effect => effect.dispose());
-        [...this.#children, ...this.#removed].forEach(child => child.destroy());
-        this.#cleanups.forEach(cleanup => cleanup());
+        // Also what is added on the way, which for...of of an array goes on to
+        for (const effect of this.#effects ?? []) {
+            effect.dispose();
+        }
+        [...this.#children ?? [], ...this.#removed ?? []].forEach(child => child.destroy());
+        this.#cleanups?.forEach(cleanup => cleanup());
+        this.#children = this.#removed = undefined;
         if (this.parent instanceof Component) {
+            if (this.parent.#destroyed && this.el.parentNode === this.parent.el) {
+                // It goes with the element around it: the page is changed once, and not for each element in what ends
+                return;
+            }
             this.parent.#release(this);
         }
         this.el.remove();
     }
 
     #release(child: Component): void {
-        this.#children.delete(child);
-        this.#removed.delete(child);
+        this.#children?.delete(child);
+        this.#removed?.delete(child);
     }
 
     #bind<T>(value: Reactive<T>, apply: (value: T) => void): void {
@@ -245,7 +303,7 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
             child.parent.#release(child);
         }
         child.parent = this;
-        this.#children.add(child);
+        (this.#children ??= new Set()).add(child);
         child.#setAttached(this.#attached);
     }
 
@@ -255,11 +313,13 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
      * again.
      */
     #addDynamic(render: DynamicChild, reference: Node | null): void {
-        const end = this.el.insertBefore(document.createComment(""), reference);
-        const text = document.createTextNode("");
+        /** Marks the place of what is no text. Most function children give a text always, which marks its place itself. */
+        let end: Node | undefined;
+        let text: CharacterData | undefined;
+        let onlyText: readonly Node[] | undefined;
         const self = {};
-        let shown: readonly (Component | Node)[] = [];
-        const drop = (item: Component | Node) => {
+        let shown: readonly Shown[] = [];
+        const drop = (item: Shown) => {
             if (!(item instanceof Component)) {
                 (item as ChildNode).remove();
             } else if (item.#maker === self) {
@@ -270,22 +330,41 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
         };
         this.effect(() => {
             const rendered = makeFor(self, render);
-            let next: readonly (Component | Node)[];
+            let next: readonly Shown[];
             if (rendered instanceof Component) {
                 next = [rendered];
             } else if (Array.isArray(rendered)) {
                 next = rendered as readonly Component[];
             } else {
-                text.data = rendered === null || rendered === undefined || rendered === false ? "" : String(rendered as string | number);
-                next = [text];
+                const data = rendered === null || rendered === undefined || rendered === false ? "" : String(rendered as string | number);
+                if (!text) {
+                    text = document.createTextNode(data);
+                    onlyText = [text];
+                } else if (text.data !== data) {
+                    // Only then, as the browser lays out again what is set, also when it is the same
+                    text.data = data;
+                }
+                if (shown === onlyText) {
+                    return;
+                }
+                next = onlyText!;
+                if (!end) {
+                    this.el.insertBefore(text, reference);
+                    shown = next;
+                    return;
+                }
             }
+            end ??= this.el.insertBefore(document.createComment(""), text ? text.nextSibling : reference);
+            const last = end;
             untracked(() => {
                 const staying = new Set(next);
                 shown.filter(item => !staying.has(item)).forEach(drop);
-                let following: Node = end;
-                for (const item of next.toReversed()) {
-                    const node = item instanceof Component ? item.el : item;
-                    if (item instanceof Component) {
+                this.#moveFewest(shown.filter(item => staying.has(item)), next, last);
+                let following: Node = last;
+                for (let index = next.length - 1; index >= 0; index--) {
+                    const item = next[index]!;
+                    const node = nodeOf(item);
+                    if (item instanceof Component && !this.#children?.has(item)) {
                         this.#adopt(item);
                     }
                     // A node that is already in place is left alone: moving it would take the focus from an input
@@ -299,15 +378,48 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
         });
     }
 
+    /**
+     * Puts what was shown already in its new order by moving as little of it as can be, as the browser lays out
+     * again what is moved. What has the focus is not moved, which would take the focus from it.
+     */
+    #moveFewest(kept: readonly Shown[], next: readonly Shown[], end: Node): void {
+        let found = 0;
+        next.forEach(item => item === kept[found] && found++);
+        if (found === kept.length) {
+            return;
+        }
+        const places = new Map(kept.filter(item => nodeOf(item).parentNode === this.el).map((item, place) => [item, place]));
+        const moved = next.filter(item => places.has(item));
+        let focused: Node | null = document.activeElement;
+        while (focused && focused.parentNode !== this.el) {
+            focused = focused.parentNode;
+        }
+        const staying = longestRising(moved.map(item => places.get(item)!), moved.findIndex(item => nodeOf(item) === focused));
+        let following = end;
+        for (let index = moved.length - 1; index >= 0; index--) {
+            const node = nodeOf(moved[index]!);
+            if (!staying.has(index)) {
+                this.el.insertBefore(node, following);
+            }
+            following = node;
+        }
+    }
+
     #setAttached(attached: boolean): void {
         if (attached === this.#attached || this.#destroyed) {
             return;
         }
         this.#attached = attached;
-        this.#effects.forEach(effect => attached ? effect.resume() : effect.pause());
-        this.#children.forEach(child => child.#setAttached(attached));
+        for (const effect of this.#effects ?? []) {
+            if (attached) {
+                effect.resume();
+            } else {
+                effect.pause();
+            }
+        }
+        this.#children?.forEach(child => child.#setAttached(attached));
         if (!attached) {
-            this.#leaves.forEach(left => left());
+            this.#leaves?.forEach(left => left());
         }
     }
 }

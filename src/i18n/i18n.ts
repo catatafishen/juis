@@ -30,11 +30,28 @@ const lookup = (path: string, values: unknown, reader: Reader = (holder, key) =>
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
+/** Making a formatter takes many times as long as using it, so one is kept for each language and what it is asked for. */
+function keptFormats<Options, Format>(make: (locale: string, options: Options | undefined) => Format) {
+    const kept = new Map<string, Format>();
+    return (options: Options | undefined): Format => {
+        const key = `${locale()} ${JSON.stringify(options)}`;
+        let format = kept.get(key);
+        if (!format) {
+            format = make(locale(), options);
+            kept.set(key, format);
+        }
+        return format;
+    };
+}
+
+const numberFormat = keptFormats((locale, options: Intl.NumberFormatOptions | undefined) => new Intl.NumberFormat(locale, options));
+const dateFormat = keptFormats((locale, options: Intl.DateTimeFormatOptions | undefined) => new Intl.DateTimeFormat(locale, options));
+
 const PIPES: Record<string, (value: unknown, values: Values) => string> = {
     toLowerCase: value => String(value as string).toLowerCase(),
     numberFormat: (value, values) =>
-        new Intl.NumberFormat(locale(), values.numberFormatOptions as Intl.NumberFormatOptions | undefined).format(value as number),
-    dateFormat: (value, values) => new Intl.DateTimeFormat(locale(), {
+        numberFormat(values.numberFormatOptions as Intl.NumberFormatOptions | undefined).format(value as number),
+    dateFormat: (value, values) => dateFormat({
         ...(values.dateFormatOptions as Intl.DateTimeFormatOptions | undefined ?? {
             year: "numeric",
             month: "long",
@@ -48,8 +65,12 @@ const PIPES: Record<string, (value: unknown, values: Values) => string> = {
 /** The entry for the current language: the exact one, else one of the same language, else English. */
 export function inLanguage<T>(lexicons: Record<string, T>): T {
     const wanted = language.value;
+    const exact = lexicons[wanted];
+    if (exact !== undefined && exact !== null) {
+        return exact;
+    }
     const sameLanguage = Object.keys(lexicons).find(code => code.slice(0, 2) === wanted.slice(0, 2));
-    return (lexicons[wanted] ?? lexicons[sameLanguage ?? "en_US"] ?? Object.values(lexicons)[0])!;
+    return (lexicons[sameLanguage ?? "en_US"] ?? Object.values(lexicons)[0])!;
 }
 
 /**

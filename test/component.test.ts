@@ -227,3 +227,54 @@ test("destroy ends the effects of a component and of its children", () => {
     assert.equal(paints, 1);
     assert.equal(parent.el.parentNode, null);
 });
+
+test("what is destroyed is taken from the page as one, and a component in it ends in its own way", () => {
+    const log: string[] = [];
+
+    class Panel extends Component {
+        override destroy(): void {
+            log.push("own destroy");
+            super.destroy();
+        }
+    }
+
+    const parent = mounted(h("div"));
+    const panel = parent.add(new Panel("section"));
+    panel.onDestroy(() => log.push(`in the page: ${panel.el.isConnected}`));
+    // One whose element was put somewhere else, as a dialog
+    const dialog = parent.add(h("dialog"));
+    document.body.append(dialog.el);
+    parent.destroy();
+    assert.deepEqual(log, ["own destroy", "in the page: true"]);
+    assert.equal(parent.el.isConnected, false);
+    assert.equal(dialog.el.isConnected, false);
+    assert.equal(dialog.destroyed, true);
+});
+
+test("a list in another order moves as few elements as it can, and never the one with the focus", () => {
+    const items = signal(["a", "b", "c", "d", "e"]);
+    const list = mounted(h("ul", each(() => items.value, item => h("li", h("button", item)))));
+    let moves = 0;
+    const {insertBefore} = list.el;
+    list.el.insertBefore = function <T extends Node>(this: Node, node: T, child: Node | null): T {
+        moves++;
+        return insertBefore.call(this, node, child) as T;
+    };
+    const show = (order: string): number => {
+        moves = 0;
+        items.value = [...order];
+        assert.equal(list.el.textContent, order);
+        return moves;
+    };
+    assert.equal(show("eabcd"), 1);
+    assert.equal(show("dabce"), 2);
+    assert.equal(show("dabce"), 0);
+    assert.equal(show("abce"), 0);
+    assert.equal(show("xabcye"), 2);
+    // With the focus in "e", everything that it passes is moved and it is not
+    const button = [...list.el.querySelectorAll("button")].at(-1)!;
+    button.focus();
+    assert.equal(show("exabcy"), 5);
+    assert.equal(document.activeElement, button);
+    list.destroy();
+});

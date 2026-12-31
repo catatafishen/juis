@@ -1233,3 +1233,36 @@ test("an id of another kind than the model has is refused, and not made another 
     // @ts-expect-error A model whose ids are numbers has none that are texts
     void (() => new Model<Contact>("Wrong", "wrong", {id: "string", name: "string"}));
 });
+
+test("what refers to an entity runs again when it is loaded and when what it reads changes, and for nothing else", async () => {
+    const calls = serverAnswering({data: {id: 9100, name: "Bo"}});
+    const contact = Contact.ingest(9100);
+    let runs = 0;
+    let shown: string | null | undefined;
+    const cell = effect(() => {
+        runs++;
+        shown = contact.isLoaded ? "loaded" : contact.loaded?.name;
+    });
+    await tick();
+    assert.deepEqual([shown, runs, calls.length], ["loaded", 2, 1]);
+    contact.name = "Bob";
+    assert.equal(runs, 2);
+    cell.dispose();
+    const name = computed(() => contact.loaded?.name);
+    const reader = effect(() => shown = name.value);
+    contact.name = "Bill";
+    assert.equal(shown, "Bill");
+    reader.dispose();
+});
+
+test("a followed entity is gone once it is deleted here", async () => {
+    serverAnswering({});
+    const contact = Contact.ingest({id: 9101, name: "Bo"});
+    const followed = Contact.follow(() => 9101, {effect: () => undefined});
+    let shown: string | null | undefined;
+    const reader = effect(() => shown = followed.value?.name);
+    assert.equal(shown, "Bo");
+    await contact.delete();
+    assert.equal(shown, undefined);
+    reader.dispose();
+});

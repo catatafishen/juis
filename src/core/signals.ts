@@ -22,10 +22,28 @@ let isView = (_value: unknown): boolean => false;
 let batchDepth = 0;
 const pendingEffects = new Set<Effect>();
 
+/** What reading a value that can change is where nothing runs again for it: misuse while a view is built. */
+export function readUntracked(name?: () => string): void {
+    if (isBuilding) {
+        const what = name ? `${name()}, a value that can change,` : "A value that can change";
+        reportMisuse(new Error(`${what} was read while a view was built, where nothing `
+            + "runs again when it changes: the view would go on showing what the value was. Read it where it is "
+            + "shown, in a function child, an effect or a computed value, as in h(\"span\", () => entity.name). "
+            + "Where the value as it is now is what is meant, say so: once(() => entity.name)."));
+    }
+}
+
+const NOBODY: ReadonlySet<Subscriber> = new Set();
+
 class Source {
-    readonly subscribers = new Set<Subscriber>();
+    /** Made when something reads the value where it is followed, as most values never are. */
+    #subscribers: Set<Subscriber> | undefined;
     /** Counts the times the value became another one. */
     protected changes = 0;
+
+    get subscribers(): ReadonlySet<Subscriber> {
+        return this.#subscribers ?? NOBODY;
+    }
 
     /**
      * Makes the effect or computed value that is running depend on this one, as reading it does. What the value is
@@ -33,14 +51,10 @@ class Source {
      */
     track(name?: () => string): void {
         if (activeSubscriber) {
-            this.subscribers.add(activeSubscriber);
+            (this.#subscribers ??= new Set()).add(activeSubscriber);
             activeSubscriber.sources.set(this, this.version());
-        } else if (isBuilding) {
-            const what = name ? `${name()}, a value that can change,` : "A value that can change";
-            reportMisuse(new Error(`${what} was read while a view was built, where nothing `
-                + "runs again when it changes: the view would go on showing what the value was. Read it where it is "
-                + "shown, in a function child, an effect or a computed value, as in h(\"span\", () => entity.name). "
-                + "Where the value as it is now is what is meant, say so: once(() => entity.name)."));
+        } else {
+            readUntracked(name);
         }
     }
 
@@ -48,13 +62,18 @@ class Source {
         return this.changes;
     }
 
+    unsubscribe(subscriber: Subscriber): void {
+        this.#subscribers?.delete(subscriber);
+    }
+
     protected notifySubscribers(): void {
+        // Of a copy, as one that catches up at once leaves and comes back meanwhile
         [...this.subscribers].forEach(subscriber => subscriber.notify());
     }
 }
 
 function unsubscribe(subscriber: Subscriber): void {
-    subscriber.sources.forEach((_, source) => source.subscribers.delete(subscriber));
+    subscriber.sources.forEach((_, source) => source.unsubscribe(subscriber));
     subscriber.sources.clear();
 }
 
@@ -62,8 +81,14 @@ function unsubscribe(subscriber: Subscriber): void {
  * Whether something that the subscriber read is another value now. A computed value that was told of a change and
  * came out the same has not changed, so what reads it does not run again.
  */
-const hasChanged = (subscriber: Subscriber): boolean =>
-    [...subscriber.sources].some(([source, seen]) => source.version() !== seen);
+function hasChanged(subscriber: Subscriber): boolean {
+    for (const [source, seen] of subscriber.sources) {
+        if (source.version() !== seen) {
+            return true;
+        }
+    }
+    return false;
+}
 
 function runTracked<T>(subscriber: Subscriber | undefined, body: () => T, builds = false, belongsToBuild = builds): T {
     const previous = activeSubscriber;
@@ -98,7 +123,9 @@ export class Signal<T> extends Source {
         if (!Object.is(value, this.#value)) {
             this.#value = value;
             this.changes++;
-            batch(() => this.notifySubscribers());
+            if (this.subscribers.size > 0) {
+                batch(() => this.notifySubscribers());
+            }
         }
     }
 
@@ -183,7 +210,7 @@ export function afterQuiet(milliseconds: number): Schedule {
 export class Effect implements Subscriber {
     readonly sources = new Map<Source, number>();
     readonly #body: () => unknown;
-    readonly #schedule: Schedule | undefined;
+    readonly #schedule: (() => void) | undefined;
     readonly #belongsToBuild = isPartOfBuild;
     #cleanup: Cleanup | undefined;
     #paused = false;
@@ -193,7 +220,14 @@ export class Effect implements Subscriber {
     /** Without a schedule the effect runs again as soon as a value it read has changed. */
     constructor(body: () => unknown, schedule?: Schedule) {
         this.#body = body;
-        this.#schedule = schedule;
+        if (schedule) {
+            const catchUp = () => {
+                if (this.#stale && !this.#paused) {
+                    this.catchUp();
+                }
+            };
+            this.#schedule = () => schedule(catchUp);
+        }
         try {
             this.run();
         } catch (error) {
@@ -208,18 +242,12 @@ export class Effect implements Subscriber {
             this.#stale = true;
         } else if (this.#schedule) {
             this.#stale = true;
-            this.#schedule(this.#catchUp);
+            this.#schedule();
         } else {
             pendingEffects.add(this);
             flushIfIdle();
         }
     }
-
-    readonly #catchUp = (): void => {
-        if (this.#stale && !this.#paused) {
-            this.catchUp();
-        }
-    };
 
     /** Runs again if something it read is another value now: a change that was taken back is no reason to. */
     catchUp(): void {
@@ -271,7 +299,7 @@ export class Effect implements Subscriber {
 const MAX_RUNS_IN_A_ROW = 100_000;
 
 function flushIfIdle(): void {
-    if (batchDepth > 0) {
+    if (batchDepth > 0 || pendingEffects.size === 0) {
         return;
     }
     batchDepth++;

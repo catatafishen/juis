@@ -34,10 +34,11 @@ type AnyHandler = Handler<unknown, unknown>;
 export class Emitter {
     /** Where an event goes after this emitter. For a component this is the container it was added to. */
     parent: Emitter | undefined;
-    readonly #handlers = new Map<EventType<unknown, unknown>, Set<AnyHandler>>();
+    #handlers: Map<EventType<unknown, unknown>, Set<AnyHandler>> | undefined;
 
     /** Returns a function that removes the handler again. */
     on<Data, Answer>(type: EventType<Data, Answer>, handler: Handler<Data, Answer>): () => void {
+        this.#handlers ??= new Map();
         let handlers = this.#handlers.get(type);
         if (!handlers) {
             handlers = new Set();
@@ -66,7 +67,7 @@ export class Emitter {
     #dispatch(type: EventType<unknown, unknown>, data: unknown, untilAnswered: boolean): unknown {
         const emission = new Emission(data, this);
         for (let emitter: Emitter | undefined = this; emitter; emitter = emitter.parent) {
-            for (const handler of emitter.#handlers.get(type) ?? []) {
+            for (const handler of emitter.#handlers?.get(type) ?? []) {
                 const answer = handler(data, emission);
                 if (untilAnswered && answer !== undefined) {
                     return answer;

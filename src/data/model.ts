@@ -1,4 +1,4 @@
-import {batch, computed, isTracking, type Signal, signal, untracked} from "../core/signals.ts";
+import {batch, computed, isTracking, readUntracked, type Signal, signal, untracked} from "../core/signals.ts";
 import {type ListRequest, type ModelField, type ModelInfo, needsOperation, NotFoundError, server} from "./adapter.ts";
 import type {ListExtras, SaveExtras} from "./extras.ts";
 import {loadFailed} from "./failures.ts";
@@ -526,7 +526,7 @@ class Change {
                 },
             };
             this.#steps.push(step);
-            entity.$steps.push(step);
+            (entity.$steps ??= []).push(step);
         });
     }
 
@@ -588,7 +588,7 @@ class Change {
     /** A later change of the same value was made on top of this one, so what this one leaves is what that one found. */
     #end(before: (next: Step, step: Step) => void, last: (step: Step) => void = () => undefined): void {
         this.#steps.forEach(step => {
-            const {$steps} = step.entity;
+            const $steps = step.entity.$steps!;
             const index = $steps.indexOf(step);
             const next = $steps.slice(index + 1).find(({field, key}) => field === step.field && key === step.key);
             $steps.splice(index, 1);
@@ -685,6 +685,24 @@ function changedKeys(value: unknown, base: unknown): JsonObject | undefined {
         .map(key => [key, value[key] ?? null]));
 }
 
+/** Whether two values are written as the same JSON, without writing them. One that is not plainly so is not said to be. */
+function isSameJson(one: unknown, other: unknown): boolean {
+    if (one === other) {
+        return true;
+    }
+    if (Array.isArray(one)) {
+        return Array.isArray(other) && one.length === other.length && one.every((item, index) => isSameJson(item, other[index]));
+    }
+    if (!isPlainObject(one) || !isPlainObject(other)) {
+        return false;
+    }
+    const [keys, others] = [Object.keys(one), Object.keys(other)];
+    return keys.length === others.length && keys.every((key, index) => key === others[index] && isSameJson(one[key], other[key]));
+}
+
+const isPlainObject = (value: unknown): value is JsonObject =>
+    typeof value === "object" && value !== null && Object.getPrototypeOf(value) === Object.prototype;
+
 /** Whether two values of a field are the same to a reader: dates by their time, lists by their items. */
 function sameValue(one: unknown, other: unknown, isJson: boolean): boolean {
     if (Object.is(one, other)) {
@@ -694,6 +712,9 @@ function sameValue(one: unknown, other: unknown, isJson: boolean): boolean {
         return one.getTime() === other.getTime();
     }
     if (isJson) {
+        if (isSameJson(one, other)) {
+            return true;
+        }
         // The keys of an object may come in another order from the server than they were put in here
         const changed = isJsonObject(other) ? changedKeys(one, other) : undefined;
         return changed ? Object.keys(changed).length === 0 : JSON.stringify(one) === JSON.stringify(other);
@@ -744,6 +765,9 @@ const NOT_COPIED: PropertyDescriptor = {
     },
 };
 
+/** What an entity has for what it has none of, the same for all of them. */
+const NOTHING: Record<string, never> = Object.freeze({});
+
 /**
  * The one live object of an entity. It holds the values from the server and, on top, the changes made here that are
  * not saved yet. Fields are accessors on the prototype that {@link Model} makes for its entities.
@@ -752,11 +776,12 @@ export class EntityObject implements Entity {
     declare readonly $model: Model;
     $server: Record<string, unknown> = {};
     $changes: Record<string, unknown> = {};
-    $files: Record<string, File> = {};
+    /** Made when a file is chosen, as {@link $unsent} and {@link $steps} are when they are needed: nearly no entity has any. */
+    $files: Record<string, File> = NOTHING;
     /** What the fields read as that the server has not sent. It is not known of them that they are empty. */
-    readonly $unsent: Record<string, unknown> = {};
+    $unsent: Record<string, unknown> = NOTHING;
     /** What each {@link saveChange} set that is not answered yet, in the order they were made. */
-    readonly $steps: Step[] = [];
+    $steps: Step[] | undefined;
     /** What is on its way to the server. A change back to the value that is known is a change until that is answered. */
     $sending: Record<string, unknown> | undefined;
     $isLoaded = false;
@@ -771,7 +796,7 @@ export class EntityObject implements Entity {
     /** Counts every change, for what is about the entity as a whole: whether it is loaded, dirty or has a file. */
     readonly $version = signal(0);
     /** One count for each field that has been read, so that a change runs only the effects that read that field. */
-    readonly $fieldVersions = new Map<string, Signal<number>>();
+    $fieldVersions: Map<string, Signal<number>> | undefined;
 
     constructor() {
         Object.defineProperty(this, "$copied", NOT_COPIED);
@@ -783,6 +808,11 @@ export class EntityObject implements Entity {
     }
 
     get isLoaded(): boolean {
+        if (this.$isLoaded && !this.isNew && isTracking()) {
+            // It stays loaded, so whoever asks need not run again for every change of the entity, as each cell that
+            // refers to it would. One that is new gets another id
+            return true;
+        }
         this.$version.track();
         return this.$isLoaded;
     }
@@ -1138,7 +1168,7 @@ export class EntityObject implements Entity {
         }
         if (file) {
             needsOperation("upload", this.$model.$info);
-            this.$files[field.name] = file;
+            this.$files = {...this.$files, [field.name]: file};
             this.$changed([field.name]);
         } else {
             this.$dropFile(field.name);
@@ -1192,7 +1222,7 @@ export class EntityObject implements Entity {
             this.$ownedChildren().forEach(child => child.revert());
             const reverted = [...Object.keys(this.$changes), ...Object.keys(this.$files)];
             this.$changes = {};
-            this.$files = {};
+            this.$files = NOTHING;
             this.$changed(reverted);
         });
     }
@@ -1212,7 +1242,7 @@ export class EntityObject implements Entity {
     $changed(fieldNames: readonly string[]): void {
         batch(() => {
             fieldNames.forEach(name => {
-                const version = this.$fieldVersions.get(name);
+                const version = this.$fieldVersions?.get(name);
                 if (version) {
                     version.update(count => count + 1);
                 }
@@ -1250,12 +1280,17 @@ export class EntityObject implements Entity {
     }
 
     $track(field: Field): void {
-        let version = this.$fieldVersions.get(field.name);
+        if (!isTracking()) {
+            readUntracked(() => `${this.$model.name}.${field.name}`);
+            return;
+        }
+        const versions = this.$fieldVersions ??= new Map();
+        let version = versions.get(field.name);
         if (!version) {
             version = signal(0);
-            this.$fieldVersions.set(field.name, version);
+            versions.set(field.name, version);
         }
-        version.track(() => `${this.$model.name}.${field.name}`);
+        version.track();
     }
 
     /** Whether the field has a change, a chosen file or, for what the entity owns, a child that is new or changed. */
@@ -1267,7 +1302,17 @@ export class EntityObject implements Entity {
 
     /** A field that the server has not sent reads as the field's empty value, as its type says: the same one each time. */
     $serverValue(field: Field): unknown {
-        return field.name in this.$server ? this.$server[field.name] : this.$unsent[field.name] ??= field.fromJson(null);
+        const {name} = field;
+        if (name in this.$server) {
+            return this.$server[name];
+        }
+        if (!(name in this.$unsent)) {
+            if (this.$unsent === NOTHING) {
+                this.$unsent = {};
+            }
+            this.$unsent[name] = field.fromJson(null);
+        }
+        return this.$unsent[name];
     }
 
     $write(field: Field, value: unknown): void {
@@ -1298,25 +1343,35 @@ export class EntityObject implements Entity {
         if (answerAskedAt !== undefined && this.$savedAt > answerAskedAt) {
             return;
         }
-        const changed = this.$model.fieldList.filter(field => {
-            if (!(field.name in json)) {
-                return false;
+        const changed: string[] = [];
+        for (const field of this.$model.fieldList) {
+            const {name} = field;
+            if (!(name in json)) {
+                continue;
             }
-            const value = field.fromJson(json[field.name]!);
+            const value = field.fromJson(json[name]!);
+            if (!(name in this.$server || name in this.$unsent)) {
+                // Nobody has read it yet, so there is nothing to keep the same
+                this.$server[name] = value;
+                if (value !== null && !(Array.isArray(value) && field.many && value.length === 0)) {
+                    changed.push(name);
+                }
+                continue;
+            }
             const known = this.$serverValue(field);
             if (sameValue(known, value, field.kind === "json")) {
-                this.$server[field.name] = known;
-                return false;
+                this.$server[name] = known;
+                continue;
             }
             if (field.isMerged) {
                 this.$rebase(field, value);
             }
-            this.$server[field.name] = value;
-            return true;
-        });
+            this.$server[name] = value;
+            changed.push(name);
+        }
         if (changed.length > 0 || !this.$isLoaded) {
             this.$isLoaded = true;
-            this.$changed(changed.map(field => field.name));
+            this.$changed(changed);
         }
     }
 
@@ -1423,8 +1478,9 @@ export class EntityObject implements Entity {
     }
 
     $ownedChildren(only?: Field): EntityObject[] {
-        return untracked(() => this.$model.fieldList
-            .filter(field => field.owned && (!only || field === only))
+        const {$ownedFields} = this.$model;
+        return $ownedFields.length === 0 ? [] : untracked(() => $ownedFields
+            .filter(field => !only || field === only)
             .flatMap(field => this.$read(field) as EntityObject | EntityObject[] | null ?? []));
     }
 }
@@ -1706,6 +1762,8 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
     readonly path: string;
     readonly fields: FieldsOf<T>;
     readonly fieldList: readonly Field<T>[];
+    /** Those of what an entity owns. */
+    readonly $ownedFields: readonly Field<T>[];
     /** The field of the id, which every model has. */
     readonly id: Field<T, IdOf<T>>;
     /**
@@ -1751,6 +1809,7 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
         const model = this as unknown as Model;
         this.fieldList = Object.entries({id: "number", ...fields as object} as Record<string, FieldSpec | LimitedSpec>)
             .map(([fieldName, spec]) => new Field<T>(model, fieldName, spec));
+        this.$ownedFields = this.fieldList.filter(field => field.owned);
         this.fields = Object.fromEntries(this.fieldList.map(field => [field.name, field])) as FieldsOf<T>;
         this.id = this.fieldList[0] as Field<T, IdOf<T>>;
         this.#Entity = class extends EntityObject {

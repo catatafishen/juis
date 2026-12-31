@@ -24,6 +24,8 @@ export class Followed<T extends AnyEntity> {
                 return undefined;
             }
             const entity = model.ingest(wanted);
+            // Also when it is loaded, as it may be deleted
+            (entity as unknown as EntityObject).$version.track();
             return entity.isLoaded && !(entity as unknown as EntityObject).$isDeleted ? entity : undefined;
         });
         owner.effect(() => {
