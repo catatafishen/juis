@@ -1,5 +1,5 @@
 import {misuse, type Reactive, read, type Signal, signal} from "../core/signals.ts";
-import type {AnyEntity, Entity, Field, FieldKind, FieldWrapper, Model, Ref} from "../data/model.ts";
+import type {AnyEntity, Entity, EntityId, Field, FieldKind, FieldWrapper, Model, ReadOnlyModel, Ref} from "../data/model.ts";
 import {inLanguage} from "../i18n/i18n.ts";
 import type {Component} from "../ui/component.ts";
 
@@ -134,14 +134,14 @@ function given(): Defaults {
 
 // The views of all fields are kept together, so they have the types of their fields only where they go in and come out
 const fieldViews = new WeakMap<Field, { view: unknown; texts: FieldTexts | undefined }>();
-const modelViews = new WeakMap<Model<AnyEntity>, unknown>();
-const reported = new WeakSet<Model<AnyEntity>>();
+const modelViews = new WeakMap<ReadOnlyModel<AnyEntity>, unknown>();
+const reported = new WeakSet<ReadOnlyModel<AnyEntity>>();
 
 /**
  * Says how a model and its fields are shown. The model itself stays free of anything visual. Every model that is
  * shown has to be presented, also one with nothing to say: `present(Unit, {})`.
  */
-export function present<T extends AnyEntity>(model: Model<T>, view: ModelView<T>): void {
+export function present<T extends AnyEntity>(model: ReadOnlyModel<T>, view: ModelView<T>): void {
     if (modelViews.has(model)) {
         throw new Error(`${model.name} is presented twice, and only one of the two could be how it is shown`);
     }
@@ -156,7 +156,7 @@ export function present<T extends AnyEntity>(model: Model<T>, view: ModelView<T>
     });
     for (const field of [...model.fieldList, ...derived]) {
         const fieldView = views[field.name] ?? {};
-        if (fieldView.orderBy && fieldView.orderBy.model !== model) {
+        if (fieldView.orderBy && fieldView.orderBy.model !== model as unknown) {
             throw new Error(`${model.name}.${field.name} is ordered by a field of ${fieldView.orderBy.model.name}`);
         }
         fieldViews.set(field, {view: fieldView, texts: view.texts});
@@ -168,7 +168,7 @@ export function present<T extends AnyEntity>(model: Model<T>, view: ModelView<T>
  * A model that is shown without having been presented would look almost right: default cells, names for labels. That
  * is what happens when the module that presents it was never imported, so it is misuse, told once for a model.
  */
-function unpresented(model: Model<AnyEntity>): void {
+function unpresented(model: ReadOnlyModel<AnyEntity>): void {
     if (!reported.has(model)) {
         misuse(new Error(`${model.name} is shown but was never presented. Import the module that presents it, or say `
             + `that it has no view of its own: present(${model.name}, {})`));
@@ -206,7 +206,7 @@ export const fieldViewOf = <V>(shown: AnyField<unknown, V>): FieldView<Entity, V
     return (shown instanceof Viewed ? {...presented, ...shown.view} : presented) as FieldView<Entity, V>;
 };
 
-export function modelViewOf<T extends AnyEntity>(model: Model<T>): ModelView<T> {
+export function modelViewOf<T extends AnyEntity>(model: ReadOnlyModel<T>): ModelView<T> {
     if (!modelViews.has(model)) {
         unpresented(model);
     }
@@ -271,7 +271,7 @@ export const withView = <T, V>(shown: AnyField<T, V>, view: FieldView<T, V>): Vi
  * Of an entity that is saved already, only a field that was changed is looked at: what it was saved with is not the
  * form's to refuse.
  */
-export function problemOf<T extends AnyEntity>(shown: AnyField<T>, entity: T): string | undefined {
+export function problemOf<T extends Entity<EntityId>>(shown: AnyField<T>, entity: T): string | undefined {
     const field = fieldIn(shown);
     if (!entity.isNew && !field.isDirty(entity)) {
         return undefined;
@@ -284,6 +284,9 @@ export function problemOf<T extends AnyEntity>(shown: AnyField<T>, entity: T): s
     const problem = view.problem?.(value as NonNullable<unknown>);
     return problem && `${labelOf(shown)} ${problem}`;
 }
+
+/** One that is only read is never new. */
+const isNew = (entity: AnyEntity): boolean => (entity as Entity<EntityId>).isNew;
 
 const refusals = new WeakMap<AnyEntity, Signal<boolean>>();
 
@@ -300,13 +303,13 @@ export const wasRefused = (entity: AnyEntity): boolean => refusalOf(entity).valu
  * Why the fields of a form cannot be saved as they are in the entity: the problem of the first field that has one,
  * or undefined when nothing stands in the way. The answer is remembered for {@link wasRefused}.
  */
-export function invalidReason<T extends AnyEntity>(fields: readonly AnyField<T>[], entity: T): string | undefined {
+export function invalidReason<T extends Entity<EntityId>>(fields: readonly AnyField<T>[], entity: T): string | undefined {
     const reason = fields.map(field => problemOf(field, entity)).find(Boolean);
     refusalOf(entity).value = !!reason;
     return reason;
 }
 
-export function titleOf<T extends AnyEntity>(model: Model<T>, entity: T): string {
+export function titleOf<T extends AnyEntity>(model: ReadOnlyModel<T>, entity: T): string {
     const {title} = modelViewOf(model);
     if (title) {
         return title(entity);
@@ -316,23 +319,23 @@ export function titleOf<T extends AnyEntity>(model: Model<T>, entity: T): string
 }
 
 /**
- * Whether the user may change the entity, as its model says. An entity that is not saved yet is theirs to fill in.
+ * Whether the user may change the entity, as its model says, and never one that is only read. An entity that is not saved yet is theirs to fill in.
  * A rule that should not follow what a form is being filled with reads `field.savedValue(entity)`.
  */
-export const mayEdit = <T extends AnyEntity>(model: Model<T>, entity: T): boolean =>
-    entity.isNew || (modelViewOf(model).editable?.(entity) ?? true);
+export const mayEdit = <T extends AnyEntity>(model: ReadOnlyModel<T>, entity: T): boolean =>
+    !model.isReadOnly && (isNew(entity) || (modelViewOf(model).editable?.(entity) ?? true));
 
-export const mayDelete = <T extends AnyEntity>(model: Model<T>, entity: T): boolean =>
-    modelViewOf(model).deletable?.(entity) ?? true;
+export const mayDelete = <T extends AnyEntity>(model: ReadOnlyModel<T>, entity: T): boolean =>
+    !model.isReadOnly && (modelViewOf(model).deletable?.(entity) ?? true);
 
 /** Whether the user may change the field of an entity that they may change. A field that cannot be set never is. */
 export function mayEditField<T extends AnyEntity>(shown: AnyField<T>, entity: T): boolean {
     const field = fieldIn(shown);
-    return field.isWritable && (modelViewOf(field.model as Model<T>).fieldEditable?.(entity, field) ?? true);
+    return field.isWritable && (modelViewOf(field.model as unknown as ReadOnlyModel<T>).fieldEditable?.(entity, field) ?? true);
 }
 
 /** How the model of an entity shows it where something refers to it: the cell of its view, or else its title. */
-export function entityCell<T extends AnyEntity>(model: Model<T>, entity: T): Shown {
+export function entityCell<T extends AnyEntity>(model: ReadOnlyModel<T>, entity: T): Shown {
     const {cell} = modelViewOf(model);
     return cell ? cell(entity) : titleOf(model, entity);
 }
@@ -341,7 +344,7 @@ export function entityCell<T extends AnyEntity>(model: Model<T>, entity: T): Sho
 const handed = (entity: AnyEntity) => entity as Entity;
 
 /** What stands for an entity that something refers to. Nothing until it is loaded, which reading it here starts. */
-export function referenceCell<T extends AnyEntity>(model: Model<T>, reference: Ref<T> | T | null): Shown {
+export function referenceCell<T extends AnyEntity>(model: ReadOnlyModel<T>, reference: Ref<T> | T | null): Shown {
     const entity = reference?.loaded as T | undefined;
     return entity ? given().reference(model as unknown as Model, handed(entity)) : "";
 }
@@ -373,7 +376,7 @@ export function orderFieldOf<T>(shown: AnyField<T>): Field<T> | undefined {
 export function cellOf<T extends AnyEntity>(shown: AnyField<T>, entity: T): Shown {
     const cell = valueCell(shown, entity);
     const {unsaved} = given();
-    return unsaved && !entity.isNew && fieldIn(shown).isDirty(entity)
+    return unsaved && !isNew(entity) && fieldIn(shown).isDirty(entity)
         ? unsaved(cell, () => savedCell(shown, entity), shown, handed(entity)) : cell;
 }
 

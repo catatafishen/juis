@@ -33,7 +33,16 @@ Documented as they are when the documentation is written.
   generated from the server. An id is a number, or a text where the model says so. One object per entity, one object per field, `Ref<T>` for
   a reference that may not be loaded, save scoping (`save({only})`), filters as typed functions, `Query` as a list
   that follows its options. A `Query` takes its owner, whose effect fetches it, or is made with
-  `Query.fetchedByCaller(...)`; `reload()` on one that no effect fetches is misuse. The wire protocol of the server is not changed for JuiS.
+  `Query.fetchedByCaller(...)`; `reload()` on one that no effect fetches is misuse. `Query.isAnswered` tells an empty list
+  from one that is not here yet. The wire protocol of the server is not changed for JuiS.
+- **One entity that is shown**: `Model.follow(() => id, owner)`, by the rules of a `Query`. Its `value` is never the
+  entity of an earlier id, nor one that the server no longer has.
+- **What is only read**: a `ReadOnlyModel` of a `ReadOnlyEntity`. It is a class of its own, which `Model` extends, and
+  not an option of `Model`, so that `save` and `create` are not there to be called and an option cannot say otherwise
+  than the type. Its fields have to be `readonly`, and `basedOn` has no default: left out, it would only show as a page
+  that is out of date. `basedOn` takes models and not names, so that a wrong one does not compile.
+- **What changed on the server**: `Model.changed(names)` is the one way to say it, by a push or a poll. A name that no
+  model has is no error, as servers have more than a frontend shows.
 - **Presentation**: `present(Model, …)` is the one place where a model says how it is shown.
 - **Texts**: `lexicon(...)` with typed phrase keys. Only a phrase that every language has is a key, which the types
   see to. A language that is missing gives the same language of another country, then English.
@@ -86,19 +95,9 @@ Each of these would have been a breaking change after a release.
 
 ## Open
 
-Found when the second application was written. It had about a dozen endpoints for what the server works out, and fetched
-them as plain data with a class of its own, next to the models. Most of that was the documentation, which only spoke of
-entities that are created, saved and deleted. Three things in the interface pointed the same way:
-
-- **One entity cannot be followed as a list can.** `Query` fetches while its owner is shown and again on `revision`.
-  `Model.fetch(id)` gives a promise once, so a page of one entity writes its own signal and effect. Proposed:
-  `Model.follow(() => id, owner)`, with `value`, `loading` and `error`, fetched by the rules of a `Query`.
-- **A model cannot say that it is only read.** `readonly` in the type stops assignments, but `create`, `save` and
-  `delete` are there and fail at the server. Proposed: `{readOnly: true}` as an option of the model, with a type of
-  entity that has none of them.
-- **Whoever is told what changed has to know every model.** An application with a push or a poll keeps a list of what to
-  bump `revision` of. Proposed: `Model.changed(names)`, and `basedOn` for a model that is worked out from others, so that
-  it is fetched again with them.
+- **An entity that is only reached through a reference** is not fetched again by `Model.changed`: it is in no list and
+  nobody follows it. An application that is told the ids of what changed can fetch those itself. To be decided when a
+  view shows something out of date for it.
 
 ## Next
 

@@ -50,12 +50,18 @@ sources under `node_modules/juis/src` are documented and are the reference.
     application and is not for a view to touch.
 
 12. **Everything the server sends that has an id is a `Model`**, also what it works out and never stores: a standing,
-    a quote, a summary. The id may be that of something else, or a text (`Entity<string>` with `id: "string"`). Do not
-    fetch such data with `api.request` into a signal, and do not write a class that fetches and keeps it: if a `Query`,
-    `Model.fetch` and `Model.revision` do not seem to be enough, that is a finding for JuiS and not a reason to go
+    a quote, a summary. The id may be that of something else, or a text (`Entity<string>` with `id: "string"`). What is
+    never saved from here is a `ReadOnlyModel` of `ReadOnlyEntity`, and its `basedOn` names the models that the server
+    works it out from. Do not fetch such data with `api.request` into a signal, and do not write a class that fetches
+    and keeps it: if `Query`, `Model.follow` and `Model.changed` do not seem to be enough, that is a finding for JuiS and not a reason to go
     round it. When you add an endpoint, give each row an `id` and serve a list at the path and one at `<path>/<id>`.
     `api.request` is for commands, and for an answer to one question that nobody else will ask.
 13. **What a row refers to is a `Ref`**, not a number that the view looks up.
+14. **An empty list is not yet "there is nothing"**: rows are empty before the server has answered too. Say that there is
+    nothing only for `query.isAnswered.value && query.rows.value.length === 0`.
+15. **Choose by how long it is needed**: a list that is shown is a `Query`, one entity that is shown is
+    `Model.follow(() => id, owner)`, and `await Model.fetch(id)` is for code that runs once, as a click. Do not put the
+    answer of `fetch` in a signal: it would not follow the id or the server.
 
 ## When JuiS throws
 
@@ -70,17 +76,23 @@ sources under `node_modules/juis/src` are documented and are the reference.
 | a phrase is missing in a language                | Rule 10                                                                    |
 | a destroyed component cannot be added            | A function child destroyed what it made. Use `keyed`/`each` (rule 6)       |
 | an id is of another kind than declared           | `Entity<string>` and `id: "string"`, or a number from the server           |
+| … is not the id of a …                           | The id of an address is a text: `Number(params.id)`                        |
+| … is a ReadOnlyModel, so … cannot be saved       | Send the command that changes it, or declare a `Model` of an `Entity`      |
+| the server sent a … without an id                | Give each row an id that is the same in the next answer                    |
+| … is based on something that is no model yet     | Declare the models in `basedOn` before it                                  |
 | an entity is not loaded, and `loaded` was read   | The code runs once: `await ref.loadIfNeeded()` or `await loadAndRead(…)`   |
 
 ## Recipes
 
-A page that loads the entity of its address:
+A page of the entity of its address. It is fetched again when it may have changed, `value` is never the entity of
+another id, and it is undefined with `loading` false when there is none:
 
 ```ts
 export default function billPage({params}: RouteContext<"/bills/:id">): Component {
-    const bill = signal<Bill | undefined>(undefined);
-    const page = h("section", keyed(() => bill.value, loaded => loaded ? billView(loaded) : h("p", "Loading…")));
-    Bill.fetch(Number(params.id)).then(loaded => bill.value = loaded);
+    const page = h("section");
+    const bill = Bill.follow(() => Number(params.id), page);
+    page.add(keyed(() => bill.value, loaded => loaded ? billView(loaded)
+        : h("p", () => bill.loading.value ? "Loading…" : "There is no such bill.")));
     return page;
 }
 ```
@@ -100,20 +112,21 @@ list.add(each(() => query.rows.value, contact => h("li", () => contact.name)));
 Something that the server works out, and that is only read. It is a model like any other:
 
 ```ts
-interface ExchangeRate extends Entity<string> {
+interface ExchangeRate extends ReadOnlyEntity<string> {
     readonly rate: number;
     readonly history: readonly { day: string; rate: number }[];
 }
 
-const ExchangeRate = new Model<ExchangeRate>("ExchangeRate", "exchange-rates", {
+const ExchangeRate = new ReadOnlyModel<ExchangeRate>("ExchangeRate", "exchange-rates", {
     id: "string",
     rate: "number",
     history: "json",
-});
+}, {basedOn: []});
 
 const rates = new Query(ExchangeRate, () => ({}), list);
-// Where the application is told that rates may be others now. Every query of them that is shown fetches again
-ExchangeRate.revision.update(count => count + 1);
+// Where the application is told by the server what has changed there. What is shown of it, and of what is based on it,
+// is fetched again. "everything" is for when it cannot be known
+Model.changed(["ExchangeRate"]);
 ```
 
 A referenced entity that may not be loaded, where the reader runs again (a function child, a cell, an effect):

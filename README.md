@@ -18,7 +18,7 @@ Until it is on npm, install the built package of a [release](https://github.com/
 its address:
 
 ```sh
-npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.7/juis-2.0.0-alpha.7.tgz
+npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.8/juis-2.0.0-alpha.8.tgz
 ```
 
 npm 12 fetches from an address outside the registry only where a project asks for it: put `allow-remote=root` in
@@ -197,7 +197,7 @@ async function billed(contact: Contact): Promise<void> {
 ```
 
 - `Model.create(values)` makes a new entity here. `save()` creates it on the server the first time and changes it
-  after that; `Model.fetch(id)` and a `Query` give the ones that the server has.
+  after that; `Model.follow(() => id, owner)`, `Model.fetch(id)` and a `Query` give the ones that the server has.
 - The saves and deletes of one entity, and of what it owns, reach the server one after another in the order they
   were asked for. A second `save()` while the first is on its way sends what was changed in the meantime, and a
   new entity is not created twice.
@@ -206,8 +206,8 @@ async function billed(contact: Contact): Promise<void> {
 - `save()` gives a promise that fails when the server refuses. The caller handles it, or hands the save to an
   `Action`.
 
-A `Query` is a list that follows its options. It fetches again when the options change and when an entity of the
-model is created or deleted. It takes its owner, in whose effect it fetches: it fetches while the owner is shown
+A `Query` is a list that follows its options. It fetches again when the options change, when an entity of the
+model is created or deleted, and when the application says that the server has others now. It takes its owner, in whose effect it fetches: it fetches while the owner is shown
 and ends with it.
 
 ```ts
@@ -223,6 +223,9 @@ function unpaidBills(since: Date): Component {
     return list;
 }
 ```
+
+The rows are empty before the server has answered too, so a view that says that there is nothing asks for
+`query.isAnswered.value` first.
 
 Nobody waits for the list of a `Query` or for an entity that `ref.loaded` has fetched, so nobody is there to catch
 it when the request fails. Such a failure goes to one place that the application sets once, to tell the user and
@@ -255,49 +258,70 @@ models too, also when they are only read and come from an endpoint of their own.
 would be another copy in every view, without references, labels, cells or lists that follow their options, and each
 application would end up writing its own way of fetching and keeping them.
 
-What tells them apart is often the id of something else, or a key. An id is a number unless the entity says otherwise,
-with `Entity<string>` in its type and `id: "string"` in its fields:
+What is not created, changed or deleted by saving it is a `ReadOnlyModel`, of entities that extend `ReadOnlyEntity`.
+There is no `save`, `delete` or `create` to call by mistake, a field that is not `readonly` does not compile, and what
+the server works it out from has to be said:
 
 ```ts
-/** Worked out by the server for each customer, and only read. Its id is that of the customer. */
-interface CustomerSummary extends Entity {
+/** Worked out by the server for each customer. Its id is that of the customer. */
+interface CustomerSummary extends ReadOnlyEntity {
     readonly customer: Ref<Contact>;
     readonly unpaid: number;
     readonly rate: Ref<ExchangeRate> | null;
 }
 
 /** The id is the code of the currency. */
-interface ExchangeRate extends Entity<string> {
+interface ExchangeRate extends ReadOnlyEntity<string> {
     readonly rate: number;
     readonly history: readonly { day: string; rate: number }[];
 }
 
-const CustomerSummary = new Model<CustomerSummary>("CustomerSummary", "reports/customers", {
+const CustomerSummary = new ReadOnlyModel<CustomerSummary>("CustomerSummary", "reports/customers", {
     customer: {to: "Contact"},
     unpaid: "number",
     rate: {to: "ExchangeRate"},
-});
-const ExchangeRate = new Model<ExchangeRate>("ExchangeRate", "exchange-rates", {
+}, {basedOn: [Bill, Contact]});
+const ExchangeRate = new ReadOnlyModel<ExchangeRate>("ExchangeRate", "exchange-rates", {
     id: "string",
     rate: "number",
     history: "json",
-});
+}, {basedOn: []});
 ```
 
+- **`basedOn`** names the models that the server works it out from. When a bill is saved or deleted here, the summaries
+  that are shown are fetched again. It is `"anything"` when nothing in particular decides it, and `[]` for what the
+  server stores and only others change. What is based on a model that is itself based on others follows those too.
+- **An id** is often that of something else, or a key. It is a number unless the entity says otherwise, with
+  `ReadOnlyEntity<string>` or `Entity<string>` in its type and `id: "string"` in its fields.
 - **What it takes of the server** is an `id` in each row and the first two requests [below](#what-the-server-has-to-speak):
   a list at the path and one of them at `<path>/<id>`. What an endpoint wants to know besides goes in the `query` of the
   options of a `Query`.
 - **What has an id of its own is a reference**, `{to: "Contact"}`, and not a number that a view looks up. What has none,
   as the days of a history, is `"json"`.
-- **`readonly` in the type** of what is only read makes the compiler refuse to assign it.
-- **When it may have changed**, bump `ExchangeRate.revision`: every `Query` of the model that is shown fetches again,
-  and in the entities that come back only the fields with another value run anything. JuiS does it when an entity is
-  created or deleted, `affectsListsOf` when one of another model is saved, and the application where it is told by the
-  server, by a push or a poll:
+
+A `Query` keeps a list of them up to date, and `follow` keeps one:
 
 ```ts
-ExchangeRate.revision.update(count => count + 1);
+const summary = CustomerSummary.follow(() => customerId.value, page);
+page.add(h("p", () => summary.value ? `${summary.value.unpaid} unpaid` : "…"));
 ```
+
+`value` is undefined until the entity is here, and when the server does not have it. It is never the one of an earlier
+id. `loading` and `error` are there as on a `Query`.
+
+#### When the server says that something changed
+
+An application that is told by a push or a poll passes the names of the models on:
+
+```ts
+Model.changed(["Bill", "ExchangeRate"]);
+Model.changed("everything"); // when it cannot be known what has
+```
+
+Lists that are shown and entities that are followed are fetched again, also those of models that are based on the named
+ones, and in the entities that come back only the fields with another value run anything. What is not shown is fetched
+when it is shown again. An entity that is only reached through a reference and is in no list and not followed is left
+as it is.
 
 `api.request` is left for what has no identity: a command that is not the save of an entity, and an answer to one
 question that nobody else will ask, as a price for what is typed in a form.
@@ -315,7 +339,7 @@ The data layer speaks one REST dialect, under `/api`. In outline:
 | `DELETE <path>/<id>`        | Deletes an entity                                                                    |
 | `POST <path>/<id>/<field>`  | Uploads the file of a field, as the multipart form field `file`                      |
 
-A model that is only read needs the first two. The id in an address is URL-encoded, which matters where ids are texts.
+A `ReadOnlyModel` needs the first two. The id in an address is URL-encoded, which matters where ids are texts.
 
 A list is narrowed by request headers: `Where` (the filter as JSON), `Order-By`, `First-Row`, `Max-Rows`,
 `Suggestion-Filter` (a text search) and `aggregations`. An error is answered as `{error: "what went wrong"}`.

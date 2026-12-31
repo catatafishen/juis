@@ -2,7 +2,8 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {effect, onMisuse, signal} from "../src/core/signals.ts";
 import {language, lexicon} from "../src/i18n/i18n.ts";
-import {asc, count, type Entity, Model, onLoadFailure, type Order, type Ref} from "../src/data/model.ts";
+import {onLoadFailure} from "../src/data/failures.ts";
+import {asc, count, type Entity, Model, type Order, type Ref} from "../src/data/model.ts";
 import {Query} from "../src/data/query.ts";
 import {ApiError} from "../src/data/api.ts";
 

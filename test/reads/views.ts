@@ -3,7 +3,7 @@
  * read that the check has to report, and no other line has one.
  */
 import {computed, once, signal} from "juis/core";
-import type {Entity} from "juis/data";
+import type {Entity, ReadOnlyEntity, ReadOnlyModel} from "juis/data";
 import {type Component, each, h, keyed} from "juis/ui";
 import {building} from "../../src/core/signals.ts";
 
@@ -16,7 +16,15 @@ interface CardOptions {
     onclick?: () => void;
 }
 
+interface Total extends ReadOnlyEntity {
+    readonly sum: number;
+}
+
 declare const note: Note;
+declare const total: Total;
+declare const Totals: ReadOnlyModel<Total>;
+declare const page: Component;
+const followedTotal = Totals.follow(() => 1, page);
 const name = signal("a");
 const names = signal(["a"]);
 
@@ -47,11 +55,14 @@ export const followed = [
     building(() => shown(() => name.value)),
     building(() => card({title: () => "fixed", onclick: () => console.log(name.value, note.text)})),
     building(() => h("p", () => greeting())),
+    building(() => h("p", () => `${total.sum} ${followedTotal.value?.sum}`)),
 ];
 
 export const unfollowed = [
     building(() => h("p", name.value)), // unfollowed
     building(() => h("p", note.text)), // unfollowed
+    building(() => h("p", String(total.sum))), // unfollowed
+    building(() => h("p", followedTotal.value ? "a" : "b")), // unfollowed
     building(() => titled(greeting())),
     // The read in the greeting is reached from this build too, and its finding names both
     building(() => h("div", titled(greeting()))),

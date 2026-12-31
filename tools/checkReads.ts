@@ -632,7 +632,7 @@ class ReadCheck {
         if (isEntity === undefined) {
             isEntity = (holder.heritageClauses ?? []).some(clause => clause.types.some(extended => {
                 const name = isExpressionWithTypeArguments(extended) ? extended.expression : extended.typeName;
-                return isIdentifier(name) && name.text === "Entity"
+                return isIdentifier(name) && (name.text === "Entity" || name.text === "ReadOnlyEntity")
                     && this.#declarationsOf(name).some(entity => fileOf(entity) === MODEL);
             }));
             this.#entities.set(id, isEntity);

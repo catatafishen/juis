@@ -1,6 +1,6 @@
 {
   "name": "juis",
-  "version": "2.0.0-alpha.7",
+  "version": "2.0.0-alpha.8",
   "description": "A small typed toolkit for model-driven web applications: signals, components, routing and a REST data layer",
   "license": "MIT",
   "repository": "github:catatafishen/juis",

@@ -1,0 +1,65 @@
+import {batch, computed, signal} from "../core/signals.ts";
+import {ApiError} from "./api.ts";
+import {loadFailed} from "./failures.ts";
+import type {AnyEntity, EntityObject, IdOf, ReadOnlyModel} from "./model.ts";
+
+/**
+ * One entity that is kept up to date while its owner is shown, made by {@link ReadOnlyModel.follow}. It is fetched
+ * when the id changes and by the rules of a {@link Query}: when the model may have others now. A fetch that fails is
+ * in {@link error} and is told to what `onLoadFailure` was given.
+ */
+export class Followed<T extends AnyEntity> {
+    /** Whether an answer is on its way, or has not been asked for yet as the owner is not shown. */
+    readonly loading = signal(true);
+    readonly error = signal<unknown>(undefined);
+    readonly #value;
+    #lastRequest = 0;
+    #lastId: IdOf<T> | undefined;
+
+    constructor(model: ReadOnlyModel<T>, id: () => IdOf<T> | undefined, owner: { effect(body: () => void): unknown }) {
+        const isMissing = signal<IdOf<T> | undefined>(undefined);
+        this.#value = computed(() => {
+            const wanted = id();
+            if (!model.$isId(wanted) || isMissing.value === wanted) {
+                return undefined;
+            }
+            const entity = model.ingest(wanted);
+            return entity.isLoaded && !(entity as unknown as EntityObject).$isDeleted ? entity : undefined;
+        });
+        owner.effect(() => {
+            const wanted = id();
+            model.revision.track();
+            const request = ++this.#lastRequest;
+            const settle = (error?: unknown) => batch(() => {
+                this.error.value = error;
+                this.loading.value = false;
+                isMissing.value = error instanceof ApiError && error.status === 404 ? wanted : undefined;
+            });
+            if (wanted !== this.#lastId) {
+                // What went wrong with another one says nothing about this one
+                this.error.value = undefined;
+                this.#lastId = wanted;
+            }
+            const known = wanted === undefined ? undefined : model.peek(wanted) as unknown as EntityObject | undefined;
+            if (wanted === undefined || known?.$isDeleted || known?.isNew) {
+                settle();
+                return;
+            }
+            this.loading.value = true;
+            model.fetch(wanted).then(() => request === this.#lastRequest && settle(), (error: unknown) => {
+                if (request === this.#lastRequest) {
+                    settle(error);
+                    loadFailed(error, `${model.name} ${wanted}`);
+                }
+            });
+        });
+    }
+
+    /**
+     * The entity once it is here, at once if the page has it already. Never that of an earlier id, and undefined
+     * when the server does not have it, or no longer.
+     */
+    get value(): T | undefined {
+        return this.#value.value;
+    }
+}

@@ -7,7 +7,7 @@ import {
     Component, currentPath, each, h, keyed, lazyRoute, link, route, type RouteContext, router, startRouting,
 } from "../../src/ui.ts";
 import {
-    api, asc, type Entity, eq, every, ge, loadAndRead, Model, onLoadFailure, Query, type Ref,
+    api, asc, type Entity, eq, every, ge, loadAndRead, Model, onLoadFailure, Query, type ReadOnlyEntity, ReadOnlyModel, type Ref,
 } from "../../src/data.ts";
 import {cellOf, labelOf, present} from "../../src/present.ts";
 import {language, lexicon} from "../../src/i18n.ts";
@@ -41,32 +41,40 @@ const Bill = new Model<Bill>("Bill", "bills", {
 });
 
 /** Worked out by the server for each customer, and only read. Its id is that of the customer. */
-interface CustomerSummary extends Entity {
+interface CustomerSummary extends ReadOnlyEntity {
     readonly customer: Ref<Contact>;
     readonly unpaid: number;
     readonly rate: Ref<ExchangeRate> | null;
 }
 
 /** The id is the code of the currency. */
-interface ExchangeRate extends Entity<string> {
+interface ExchangeRate extends ReadOnlyEntity<string> {
     readonly rate: number;
     readonly history: readonly { day: string; rate: number }[];
 }
 
-export const CustomerSummary = new Model<CustomerSummary>("CustomerSummary", "reports/customers", {
+export const CustomerSummary = new ReadOnlyModel<CustomerSummary>("CustomerSummary", "reports/customers", {
     customer: {to: "Contact"},
     unpaid: "number",
     rate: {to: "ExchangeRate"},
-});
-const ExchangeRate = new Model<ExchangeRate>("ExchangeRate", "exchange-rates", {
+}, {basedOn: [Bill, Contact]});
+const ExchangeRate = new ReadOnlyModel<ExchangeRate>("ExchangeRate", "exchange-rates", {
     id: "string",
     rate: "number",
     history: "json",
-});
+}, {basedOn: []});
 
 export const rateList = h("ul");
 export const rates = new Query(ExchangeRate, () => ({}), rateList);
-ExchangeRate.revision.update(count => count + 1);
+Model.changed(["Bill", "ExchangeRate"]);
+Model.changed("everything");
+
+export function customerPage(customerId: () => number): Component {
+    const page = h("section");
+    const summary = CustomerSummary.follow(() => customerId(), page);
+    page.add(h("p", () => summary.value ? `${summary.value.unpaid} unpaid` : "…"));
+    return page;
+}
 
 api.headers.Authorization = "Bearer …";
 
@@ -141,9 +149,10 @@ function billView(bill: Bill): Component {
 }
 
 function billPage({params}: RouteContext<"/bills/:id">): Component {
-    const bill = signal<Bill | undefined>(undefined);
-    const page = h("section", keyed(() => bill.value, loaded => loaded ? billView(loaded) : h("p", "Loading…")));
-    Bill.fetch(Number(params.id)).then(loaded => bill.value = loaded);
+    const page = h("section");
+    const bill = Bill.follow(() => Number(params.id), page);
+    page.add(keyed(() => bill.value, loaded => loaded ? billView(loaded)
+        : h("p", () => bill.loading.value ? "Loading…" : "There is no such bill.")));
     return page;
 }
 
