@@ -9,6 +9,22 @@ export interface FieldInfo {
     readonly name: string;
     /** How its values are written, see {@link Row}. */
     readonly kind: FieldKind | "relation";
+    /**
+     * Where the path goes through what there are many of, or ends there: `["items"]` for `items.price`. A condition then
+     * asks whether one of them fits. Left out where there is one value.
+     */
+    readonly manyAt?: readonly string[];
+}
+
+/** A field of a model itself, which may refer to entities of a model. */
+export interface ModelField extends FieldInfo {
+    readonly reference?: {
+        /** The model of what is referred to. */
+        readonly to: ModelInfo;
+        readonly many: boolean;
+        /** Whether that is saved with this entity and has no other owner. */
+        readonly owned: boolean;
+    };
 }
 
 /** What the adapter is told of the model that something is asked of. */
@@ -17,7 +33,7 @@ export interface ModelInfo {
     /** What the model was declared with. JuiS makes nothing of it: it is for the adapter to find the entities by. */
     readonly path: string;
     /** Its own fields, of which the first is the id. */
-    readonly fields: readonly FieldInfo[];
+    readonly fields: readonly ModelField[];
 }
 
 /**
@@ -42,6 +58,9 @@ export type Comparison = "=" | "!=" | "<" | "<=" | ">" | ">=";
  * Which rows are asked for. What is compared with a reference is the id of what it refers to: the field is then
  * `customer.id`. Whether there is a reference at all is a comparison of `customer` with null. A field with many values
  * fits when one of them does.
+ *
+ * What has no value fits no comparison but the one with null, not even `!=`, as in SQL: books that are not by Jane are
+ * by somebody.
  */
 export type Condition =
     /** The rows that fit all of the conditions, of which there are two or more. */
@@ -71,7 +90,10 @@ export interface ListRequest {
     readonly firstRow?: number;
     /** Left out for as many as the server gives at once. */
     readonly maxRows?: number;
-    /** Worked out from every row that the filter and the search leave, whichever rows are asked for. */
+    /**
+     * Worked out from every row that the filter and the search leave, whichever rows are asked for. `count` is how many
+     * different values the field has among them.
+     */
     readonly aggregates: readonly { readonly kind: "sum" | "count"; readonly field: FieldInfo }[];
     /** What the application added to {@link ListExtras}. */
     readonly extras: ListExtras;

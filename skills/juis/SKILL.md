@@ -14,7 +14,8 @@ sources under `node_modules/juis/src` are documented and are the reference.
 
 ## Rules
 
-1. **Import only from the five entry points**: `juis/core`, `juis/ui`, `juis/data`, `juis/present`, `juis/i18n`.
+1. **Import only from the entry points**: `juis/core`, `juis/ui`, `juis/data`, `juis/present`, `juis/i18n`, and
+   `juis/adapters/odata` where the application connects its server.
 2. **While a view is built, never read a value that can change outside a function that follows it.** Values that
    can change: a signal's `.value`, a field of an entity (`bill.number`), `ref.loaded`, `query.rows.value`, a
    phrase of a lexicon, a label (`labelOf`). Hand a function instead:
@@ -70,8 +71,8 @@ sources under `node_modules/juis/src` are documented and are the reference.
     outside of the router follows the address and never the view: `isAt("/bills/*")` for the current item of a menu,
     `pages.paramsOf("/customers/:id/*")?.id` for a parameter, `context.rest()` inside a view. Do not compare
     `currentPath.value` with `startsWith`.
-18. **How the server is asked is in the adapter of the application and nowhere else**: the object given to `connect`. Look
-    there before you add an endpoint or an option. Another option for a list or a save is declared in `ListExtras` or
+18. **How the server is asked is in the adapter of the application and nowhere else**: the object given to `connect`. For a
+    server that speaks OData that is `odata({…})`, which is not copied or rewritten. Look there before you add an endpoint or an option. Another option for a list or a save is declared in `ListExtras` or
     `SaveExtras` and read there. An adapter never leaves out a part of a request that it cannot do: it throws. It
     gives `get` without the rows that do not exist, and throws for nothing else than failures.
 

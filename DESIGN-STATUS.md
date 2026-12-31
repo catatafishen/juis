@@ -21,7 +21,8 @@ Documented as they are when the documentation is written.
 - **The build vocabulary**: an author has `once` in a build and `untracked` in an effect. `once` gives values and
   refuses to give a view. A free `effect()` lives as long as the program and is an error while a view is built,
   where `component.effect()` is meant.
-- **The public surface**: five entry points, `juis/core`, `juis/ui`, `juis/data`, `juis/present` and `juis/i18n`,
+- **The public surface**: the entry points `juis/core`, `juis/ui`, `juis/data`, `juis/present`, `juis/i18n` and
+  `juis/adapters/odata`,
   and nothing else can be imported. Reactive primitives are made by factories and their classes are types only;
   `Component`, `Model`, `Query` and `Action` are classes. `isNull`/`notNull` ask whether a field has a value, and
   `eq`/`ne` take no `null`. Filters are combined with `every`/`some`. Around a field with a view, `withView`,
@@ -77,6 +78,9 @@ Documented as they are when the documentation is written.
   out, and answers are checked where they come in. What only one server has, as reports and exports, is no operation: the
   application asks for it itself. Options of an application are declared in `ListExtras` and `SaveExtras`. An adapter for a
   REST server is in `examples/rest`, to copy, and its tests are those of the data layer.
+- **Ready-made adapters** are for published standards only, each an entry point of its own. OData is the first, as it is the
+  one that says how a filter is written. JSON:API leaves filters, pages and totals to each server, so an adapter for it
+  would need those from the application; it waits for an application that needs it, as PostgREST does.
 - **Documentation**: the README has the mental model, an example of each part and the commands. The skill for
   coding agents (`skills/juis/SKILL.md`) has the rules and recipes, and ships with the package. The examples of
   both are in `test/docs`, where the type check reads them.

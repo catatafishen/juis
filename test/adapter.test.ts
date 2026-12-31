@@ -51,7 +51,8 @@ const valueAt = (row: Json, path: string): Json =>
         typeof value === "object" && value !== null ? (value as Record<string, Json>)[key] ?? null : key === "id" ? value : null, row);
 const compare = (a: ConditionValue, operator: string, b: ConditionValue): boolean => {
     if (operator === "=" || operator === "!=") {
-        return (a === b) === (operator === "=");
+        // What has no value is not another value
+        return (a === b) === (operator === "=") && (a !== null || b === null);
     }
     return a !== null && b !== null && (operator.startsWith("<") ? a < b : a > b || false) || (operator.endsWith("=") && a === b);
 };

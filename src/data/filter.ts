@@ -23,8 +23,31 @@ function combined(kind: "every" | "some", filters: readonly Filter[]): Filter {
 
 /** Of a reference, the id is what is compared. */
 const compared = (field: Field): FieldInfo =>
-    field.isRelation ? {name: `${field.name}.id`, kind: field.target.id.kind} : infoOf(field);
-export const infoOf = ({name, kind}: FieldInfo): FieldInfo => ({name, kind});
+    field.isRelation ? {...infoOf(field), name: `${field.name}.id`, kind: field.target.id.kind} : infoOf(field);
+export function infoOf(field: Field): FieldInfo {
+    const many = manyIn(field);
+    return {name: field.name, kind: field.kind, ...many.length > 0 && {manyAt: many}};
+}
+
+/** The parts of the path of a field that end at what there are many of. */
+function manyIn(field: Field): string[] {
+    const many: string[] = [];
+    const names = field.name.split(".");
+    let model = field.model;
+    for (const [index, name] of names.entries()) {
+        const step = model.fieldList.find(one => one.name === name);
+        if (!step?.isRelation) {
+            break;
+        }
+        if (step.many) {
+            many.push(names.slice(0, index + 1).join("."));
+        }
+        if (index < names.length - 1) {
+            model = step.target;
+        }
+    }
+    return many;
+}
 
 function valueOf(value: unknown, field: Field): ConditionValue {
     if (value instanceof Date) {
@@ -57,6 +80,7 @@ const comparison = (operator: Comparison) =>
             : {kind: "compare", field: compared(field), operator, value: valueOf(value, field)});
 
 export const eq = comparison("=");
+/** The rows that have another value. One that has none is not among them: that is `some(ne(…), isNull(…))`. */
 export const ne = comparison("!=");
 export const gt = comparison(">");
 export const ge = comparison(">=");

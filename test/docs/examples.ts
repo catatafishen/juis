@@ -10,6 +10,7 @@ import {
     type Adapter, asc, connect, type Entity, eq, every, ge, loadAndRead, Model, onLoadFailure, Query, type ReadOnlyEntity, ReadOnlyModel, type Ref,
     type Row,
 } from "../../src/data.ts";
+import {odata} from "../../src/adapters/odata.ts";
 import {cellOf, labelOf, present} from "../../src/present.ts";
 import {language, lexicon} from "../../src/i18n.ts";
 
@@ -98,6 +99,8 @@ const adapter: Adapter = {
     },
 };
 connect(adapter);
+connect(odata({url: "/api", version: "4.01", headers: () => ({Authorization: `Bearer ${count.value}`})}));
+connect({...odata({url: "/api", version: "4.0"}), upload: undefined});
 
 const t = lexicon({
     en_US: {save: "Save", bills: {title: "Unpaid bills", count: "${count|numberFormat} bills"}},

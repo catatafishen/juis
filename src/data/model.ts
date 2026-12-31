@@ -1,5 +1,5 @@
 import {batch, computed, isTracking, type Signal, signal, untracked} from "../core/signals.ts";
-import {type ModelInfo, needsOperation, NotFoundError, server} from "./adapter.ts";
+import {type ModelField, type ModelInfo, needsOperation, NotFoundError, server} from "./adapter.ts";
 import type {ListExtras, SaveExtras} from "./extras.ts";
 import {loadFailed} from "./failures.ts";
 import {type Filter, infoOf} from "./filter.ts";
@@ -1067,6 +1067,21 @@ export const sum = <T>(field: Field<T, number | null | undefined>): Aggregate<T>
 /** How many different values the field has among the rows. Of the id, that is how many rows there are. */
 export const count = <T>(field: Field<T>): Aggregate<T> => ({kind: "count", field});
 
+/** What the adapter is told of a field of a model. The model that it refers to may be declared later. */
+function infoOfOwn(field: Field): ModelField {
+    const {many, owned} = field;
+    return {
+        ...infoOf(field),
+        ...field.isRelation && {
+            reference: {
+                get to() {
+                    return field.target.$info;
+                }, many, owned,
+            },
+        },
+    };
+}
+
 /** What the application gives its adapter with a save, which is all but what every save has. */
 function extrasOf({only: _only, throughOwner: _throughOwner, ...extras}: SaveOptions): SaveExtras {
     return extras;
@@ -1623,7 +1638,7 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
 
     /** What the adapter is told of the model. */
     get $info(): ModelInfo {
-        return this.#info ??= {name: this.name, path: this.path, fields: this.fieldList.map(infoOf)};
+        return this.#info ??= {name: this.name, path: this.path, fields: this.fieldList.map(infoOfOwn)};
     }
 
     /** Whether an entity can have this id. `Number("abc")` is no id, and neither is an empty text. */

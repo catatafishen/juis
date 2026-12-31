@@ -1,6 +1,6 @@
 {
   "name": "juis",
-  "version": "2.0.0-alpha.10",
+  "version": "2.0.0-alpha.11",
   "description": "A small typed toolkit for model-driven web applications: signals, components, routing and a data layer for any server",
   "license": "MIT",
   "repository": "github:catatafishen/juis",
@@ -27,6 +27,11 @@
       "juis-source": "./src/data.ts",
       "types": "./dist/src/data.d.ts",
       "default": "./dist/src/data.js"
+    },
+    "./adapters/odata": {
+      "juis-source": "./src/adapters/odata.ts",
+      "types": "./dist/src/adapters/odata.d.ts",
+      "default": "./dist/src/adapters/odata.js"
     },
     "./present": {
       "juis-source": "./src/present.ts",

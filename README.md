@@ -18,13 +18,13 @@ Until it is on npm, install the built package of a [release](https://github.com/
 its address:
 
 ```sh
-npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.10/juis-2.0.0-alpha.10.tgz
+npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.11/juis-2.0.0-alpha.11.tgz
 ```
 
 npm 12 fetches from an address outside the registry only where a project asks for it: put `allow-remote=root` in
 the `.npmrc` of the application.
 
-The package ships built JavaScript with type declarations and source maps. There are five entry points and nothing
+The package ships built JavaScript with type declarations and source maps. There are six entry points and nothing
 else can be imported:
 
 | Entry point    | What it has                                                                    |
@@ -34,6 +34,7 @@ else can be imported:
 | `juis/data`    | `Model`, entities, `Ref`, filters, `Query`, and the requests to the server     |
 | `juis/present` | How models and fields are shown and edited: labels, cells, editors, form rules |
 | `juis/i18n`    | The language of the user interface and its texts                               |
+| `juis/adapters/odata` | The adapter for a server that speaks OData                          |
 
 Use `"moduleResolution": "bundler"` (or `node16`/`nodenext`) in `tsconfig.json`, so that TypeScript reads the
 `exports` of the package.
@@ -349,9 +350,10 @@ const adapter: Adapter = {
 connect(adapter); // once, before anything is shown
 ```
 
-`send` is a function of the application. The package has a whole adapter to copy and change in
-[examples/rest](examples/rest): a resource for each model, lists that are narrowed by headers, files, and the commands
-beside it. It is an example and cannot be imported.
+`send` is a function of the application. An adapter for a server that speaks a standard is ready made, see
+[OData](#a-server-that-speaks-odata). For a server with a format of its own, the package has a whole adapter to copy and
+change in [examples/rest](examples/rest): a resource for each model, lists that are narrowed by headers, files, and the
+commands beside it. It is an example and cannot be imported.
 
 | Operation                             | What is asked of it                                                              |
 |---------------------------------------|----------------------------------------------------------------------------------|
@@ -374,6 +376,8 @@ beside it. It is an example and cannot be imported.
 - **What fails is thrown** as an `Error` with a message that can be shown. Trying again is up to the adapter, and what
   writes must not be sent twice.
 
+- **What has no value fits no comparison** but the one with null, not even `!=`.
+
 An answer that is not what an adapter gives is refused where it comes in, with the operation and the model in the message.
 
 What a server takes besides is added to the options by the application. The compiler then knows it wherever a list is
@@ -393,6 +397,36 @@ declare module "juis/data" {
 new Query(Bill, () => ({maxRows: 50, query: {period: "2026"}}), list);
 await bill.save({reason: "Wrong amount"});
 ```
+
+#### A server that speaks OData
+
+[OData](https://www.odata.org) is the OASIS standard for REST that says how a list is filtered, sorted, counted and cut in
+pages, so nothing has to be written for a server that follows it:
+
+```ts
+import {odata} from "juis/adapters/odata";
+
+connect(odata({url: "/api", version: "4.01", headers: () => ({Authorization: `Bearer ${token.value}`})}));
+```
+
+`unpaidBills` above then asks for
+`/api/bills?$filter=paid eq false and date ge 2026-01-01&$orderby=date&$top=50&$count=true&$expand=contact($select=id)`.
+
+- **`version`** has to be said. 4.0 has no `in`, and does not let what an entity owns be changed together with it: the
+  adapter fails for such a save.
+- **The path of a model** is the name of its entity set, and the names of the fields are those of the properties. The key
+  has to be a property `id` that is a number or a text.
+- **`keys: "segments"`** is for a server that has `Bills/7` in place of `Bills(7)`, and **`references: "in place"`** for one
+  that gives the id of what is referred to without being asked to expand it.
+- **`send`** takes the place of `fetch`. The adapter does not try again after a network failure; an application that wants
+  that does it there.
+- **`path` and `query`** are options of a list: a function of the server that gives a list, and query options of its own.
+- **A failure** is an `ODataError`, with the `status`, the `code` and the message of the server.
+- **One operation in another way** is `connect({...odata(options), upload: myUpload})`.
+
+A server need not have all of OData. It answers with an error to what it does not know, as the standard says. What the
+adapter sends for a list is `$filter`, `$orderby`, `$top`, `$skip`, `$count` and `$expand`, each only when it is needed but
+for `$count`, and `$apply` for sums. It follows the next links of a server that gives fewer rows than were asked for.
 
 ## Presentation
 
