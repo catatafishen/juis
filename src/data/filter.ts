@@ -1,5 +1,5 @@
 import type {Json} from "./api.ts";
-import {Field, type Ref} from "./model.ts";
+import {type EntityId, Field, type Ref} from "./model.ts";
 
 type Condition = { f1: string; o: string; v: Json } | { f1: string; o: string; f2: string }
     | { l: FilterJson; o: "and" | "or"; r: FilterJson };
@@ -50,7 +50,7 @@ function toJson(value: unknown, field: Field): Json {
         return field.kind === "date" ? `${field.toJson(value) as string}T00:00:00.000Z` : value.toISOString();
     }
     if (typeof value === "object" && value !== null && "id" in value) {
-        return value.id as number;
+        return value.id as EntityId;
     }
     return (value ?? null) as Json;
 }
@@ -98,12 +98,12 @@ export const inMonth = <Owner>(field: Field<Owner, Date | null | undefined>, mon
 /** The rows whose date is on a day of any month, where the first day is 1. */
 export const onDay = <Owner>(field: Field<Owner, Date | null | undefined>, day: number): Filter =>
     new Filter({f1: field.name, o: "day", v: day});
-export const isIn = <Owner, Value>(field: Field<Owner, Value>, values: readonly (Operand<Value> | number)[]): Filter =>
+export const isIn = <Owner, Value>(field: Field<Owner, Value>, values: readonly (Operand<Value> | EntityId)[]): Filter =>
     new Filter({f1: field.isRelation ? `${field.name}.id` : field.name, o: "in", v: toJson(values, field)});
 /** The rows with one of the ids. */
-export const idIn = (ids: readonly number[]): Filter => new Filter({f1: "id", o: "in", v: [...ids]});
+export const idIn = (ids: readonly EntityId[]): Filter => new Filter({f1: "id", o: "in", v: [...ids]});
 /** As {@link isIn}, but no values at all leave every row. */
-export const isInOrAny = <Owner, Value>(field: Field<Owner, Value>, values: readonly (Operand<Value> | number)[]): Filter =>
+export const isInOrAny = <Owner, Value>(field: Field<Owner, Value>, values: readonly (Operand<Value> | EntityId)[]): Filter =>
     values.length > 0 ? isIn(field, values) : Filter.all;
 /** The rows that every one of the filters leaves. */
 export const every = (...filters: Filter[]): Filter => filters.reduce((all, filter) => both(all, filter), Filter.all);

@@ -1,6 +1,6 @@
 ---
 name: juis
-description: Rules and recipes for writing or changing application code on JuiS, the typed toolkit imported as juis/core, juis/ui, juis/data, juis/present and juis/i18n. Use it before writing a view, a model, a form or a route in such an application, and when JuiS throws about a value read while a view was built, once, effect, a query, an unpresented model, a missing label or a missing phrase.
+description: Rules and recipes for writing or changing application code on JuiS, the typed toolkit imported as juis/core, juis/ui, juis/data, juis/present and juis/i18n. Use it before writing a view, a model, a form, a route or anything that fetches data in such an application, before adding an endpoint for one, and when JuiS throws about a value read while a view was built, once, effect, a query, an unpresented model, a missing label or a missing phrase.
 ---
 
 # Writing an application on JuiS
@@ -49,6 +49,14 @@ sources under `node_modules/juis/src` are documented and are the reference.
 11. **Do not catch or suppress a misuse error.** It says what to write instead. `onMisuse` is set once by the
     application and is not for a view to touch.
 
+12. **Everything the server sends that has an id is a `Model`**, also what it works out and never stores: a standing,
+    a quote, a summary. The id may be that of something else, or a text (`Entity<string>` with `id: "string"`). Do not
+    fetch such data with `api.request` into a signal, and do not write a class that fetches and keeps it: if a `Query`,
+    `Model.fetch` and `Model.revision` do not seem to be enough, that is a finding for JuiS and not a reason to go
+    round it. When you add an endpoint, give each row an `id` and serve a list at the path and one at `<path>/<id>`.
+    `api.request` is for commands, and for an answer to one question that nobody else will ask.
+13. **What a row refers to is a `Ref`**, not a number that the view looks up.
+
 ## When JuiS throws
 
 | The message says                                 | What to do                                                                 |
@@ -61,6 +69,7 @@ sources under `node_modules/juis/src` are documented and are the reference.
 | a field is shown under its name                  | Rule 9: give it a label; `isLabelled(field)` for fields from configuration |
 | a phrase is missing in a language                | Rule 10                                                                    |
 | a destroyed component cannot be added            | A function child destroyed what it made. Use `keyed`/`each` (rule 6)       |
+| an id is of another kind than declared           | `Entity<string>` and `id: "string"`, or a number from the server           |
 | an entity is not loaded, and `loaded` was read   | The code runs once: `await ref.loadIfNeeded()` or `await loadAndRead(…)`   |
 
 ## Recipes
@@ -86,6 +95,25 @@ const query = new Query(Contact, () => ({
     orderBy: [asc(Contact.fields.name)],
 }), list);
 list.add(each(() => query.rows.value, contact => h("li", () => contact.name)));
+```
+
+Something that the server works out, and that is only read. It is a model like any other:
+
+```ts
+interface ExchangeRate extends Entity<string> {
+    readonly rate: number;
+    readonly history: readonly { day: string; rate: number }[];
+}
+
+const ExchangeRate = new Model<ExchangeRate>("ExchangeRate", "exchange-rates", {
+    id: "string",
+    rate: "number",
+    history: "json",
+});
+
+const rates = new Query(ExchangeRate, () => ({}), list);
+// Where the application is told that rates may be others now. Every query of them that is shown fetches again
+ExchangeRate.revision.update(count => count + 1);
 ```
 
 A referenced entity that may not be loaded, where the reader runs again (a function child, a cell, an effect):

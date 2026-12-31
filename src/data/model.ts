@@ -4,6 +4,14 @@ import {Filter, idIn} from "./filter.ts";
 
 export const api = new Api();
 
+/**
+ * What tells the entities of a model apart: the number of a row, or a text where the server has a key instead, as a
+ * currency has its code.
+ */
+export type EntityId = number | string;
+/** The type of the id of an entity of the type `T`. */
+export type IdOf<T> = T extends { readonly id: infer Id extends EntityId } ? Id : number;
+
 export type FieldKind = "string" | "number" | "boolean" | "date" | "timestamp" | "json";
 /** What a field of a kind holds. */
 export type ValueOfKind<Kind extends FieldKind> = {
@@ -305,7 +313,7 @@ export class Field<Owner = unknown, Value = unknown> {
  * afterwards. Every entity is its own reference, so nothing is wrapped.
  */
 export interface Ref<T> {
-    readonly id: number;
+    readonly id: IdOf<T>;
     /** Whether the entity is here. Asking does not fetch it. */
     readonly isLoaded: boolean;
     /**
@@ -323,9 +331,10 @@ export interface Ref<T> {
     reload(): Promise<T>;
 }
 
-export interface Entity {
-    /** Negative until the entity is saved for the first time. */
-    readonly id: number;
+/** An entity. Its id is a number unless it says otherwise: `interface Currency extends Entity<string>`. */
+export interface Entity<Id extends EntityId = number> {
+    /** One of its own, a negative number where ids are numbers, until the entity is saved for the first time. */
+    readonly id: Id;
     readonly isLoaded: boolean;
     readonly loaded: this | undefined;
     readonly isNew: boolean;
@@ -351,6 +360,9 @@ export interface Entity {
 
     reload(): Promise<this>;
 }
+
+/** An entity of any model, whatever its ids are: the bound of what takes any entity, `<T extends AnyEntity>`. */
+export type AnyEntity = Entity<EntityId>;
 
 /**
  * A field together with something about one use of it, as how a screen shows it. It is not the field: there is one
@@ -381,7 +393,7 @@ export interface SaveOptions<T = unknown> {
      * no address of its own: `item.save({throughOwner: bill})`. The request is the owner's, and of the owner and of what
      * else it owns nothing is sent. A list on the way goes as it is, though, so a row that is new in it is made.
      */
-    throughOwner?: Entity;
+    throughOwner?: AnyEntity;
 }
 
 /** What a save is going to send of an entity, for {@link Model.beforeSave} to ask about and to change. */
@@ -550,6 +562,8 @@ export class EntityObject implements Entity {
     $isLoaded = false;
     /** The last save or delete of this entity or of its owner, while it is on its way. See {@link $inTurn}. */
     $writing: Promise<unknown> | undefined;
+    /** Whether the id was made up here. Only asked where ids are texts: a number that was made up is negative. */
+    $isTemporary = false;
     /** Set once the server has deleted it here, after which there is nothing left to save. */
     $isDeleted = false;
     /** How many saves the server had answered when it answered the last one of this entity. See {@link takingIn}. */
@@ -563,8 +577,14 @@ export class EntityObject implements Entity {
         Object.defineProperty(this, "$copied", NOT_COPIED);
     }
 
+    /** Typed as nearly every id is. It is a text where the model says so, and nothing here may count on a number. */
     get id(): number {
         return this.$server.id as number;
+    }
+
+    /** Where the server has it. */
+    get $address(): string {
+        return this.$model.$addressOf(this.id);
     }
 
     get isLoaded(): boolean {
@@ -589,7 +609,8 @@ export class EntityObject implements Entity {
     }
 
     get isNew(): boolean {
-        return this.id < 0;
+        const id: EntityId = this.id;
+        return typeof id === "number" ? id < 0 : this.$isTemporary;
     }
 
     get isDirty(): boolean {
@@ -668,11 +689,11 @@ export class EntityObject implements Entity {
             .filter(([name]) => scope.has(this.$model.findField(name)?.names ?? [name]));
         const response = this.isNew
             ? await api.request<{ data: JsonObject }>("POST", createAt ?? path, {body})
-            : await api.request<{ data: JsonObject }>("PATCH", `${path}/${this.id}`, {body: {id: this.id, ...body}});
+            : await api.request<{ data: JsonObject }>("PATCH", this.$address, {body: {id: this.id, ...body}});
         this.$model.$applySaved(this, response.data, sent);
         // One after another, as the server saves the entity with each file
         await files.reduce((previous, [name, file]) => previous
-            .then(() => api.upload<{ data: JsonObject }>(`${path}/${this.id}/${name}`, file))
+            .then(() => api.upload<{ data: JsonObject }>(`${this.$address}/${name}`, file))
             .then(uploaded => {
                 // Another file that was chosen on the way stays chosen, for the next save
                 if (this.$files[name] === file) {
@@ -780,7 +801,7 @@ export class EntityObject implements Entity {
         if (this.isNew) {
             throw new Error(`${this.$model.name} ${this.id} is new, so the server has nothing to delete`);
         }
-        await api.request("DELETE", `${this.$model.path}/${this.id}`);
+        await api.request("DELETE", this.$address);
         batch(() => {
             this.$isDeleted = true;
             this.$server.deleted = true;
@@ -1112,14 +1133,14 @@ const withValue = (json: unknown, [key = "", ...rest]: string[], value: Json): J
 });
 
 /** What a path finds behind a reference: one entity, each of many, or none. */
-type Found = Entity | Entity[] | null;
+type Found = AnyEntity | AnyEntity[] | null;
 
 /**
  * The access of a field at a path through a reference, to the inner field of what is referred to or to that itself.
  * It is set only through what the entity owns, which is saved with it.
  */
 function behindReference(referred: (entity: unknown) => Found, inner: Field | undefined, isOwned: boolean): Access {
-    const valueOf = (found: Entity | null) => {
+    const valueOf = (found: AnyEntity | null) => {
         if (!inner) {
             return found;
         }
@@ -1150,7 +1171,7 @@ function specAtPath(holder: Field, inner: Field | undefined, kind: FieldKind, ea
 }
 
 /** What a field at a path through the reference `holder` has as its {@link Field.through}. */
-function throughReference(holder: Field, inner: Field, referred: (entity: unknown) => Entity | null): Field["through"] {
+function throughReference(holder: Field, inner: Field, referred: (entity: unknown) => AnyEntity | null): Field["through"] {
     const end = inner.through;
     return {
         field: end?.field ?? inner,
@@ -1179,7 +1200,7 @@ function insideJson(holder: Field, keys: readonly string[], field: () => Field):
     };
 }
 
-type Related = Entity | Ref<Entity>;
+type Related = AnyEntity | Ref<AnyEntity>;
 /** What a field is declared as when its values are of the type `Value`. A value of an unknown type may be anything. */
 type SpecOf<Value> =
     unknown extends Value ? FieldSpec
@@ -1190,8 +1211,12 @@ type SpecOf<Value> =
                         : [NonNullable<Value>] extends [boolean] ? "boolean"
                             : [NonNullable<Value>] extends [Date] ? "date" | "timestamp"
                                 : "json" | { json: "merged" };
-/** The declaration of every field of an entity of the type `T`, but the id, which every model has. */
-type SpecsOf<T> = { [K in Exclude<FieldName<T>, "id">]: SpecOf<T[K]> };
+/**
+ * The declaration of every field of an entity of the type `T`. Every model has an id, which is declared only where it
+ * is a text.
+ */
+type SpecsOf<T> = { [K in Exclude<FieldName<T>, "id">]: SpecOf<T[K]> }
+    & (IdOf<T> extends number ? { id?: "number" } : { id: "string" });
 
 /** The names of the fields that an entity of the type `T` has. */
 export type FieldName<T> = Exclude<keyof T, Exclude<keyof Entity, "id">> & string;
@@ -1233,17 +1258,21 @@ export function onUnknownField(report: (model: Model, name: string) => void): vo
 }
 
 /**
- * One kind of entity: its fields, its REST resource and the identity map that makes sure an entity is one object
- * however many responses mention it.
+ * One kind of entity, which is anything that the server sends and that is told apart by an id, stored or worked out:
+ * its fields, its REST resource and the identity map that makes sure an entity is one object however many responses
+ * mention it.
  */
-export class Model<T extends Entity = Entity> {
+export class Model<T extends AnyEntity = Entity> {
     readonly name: string;
     readonly path: string;
     readonly fields: FieldsOf<T>;
     readonly fieldList: readonly Field<T>[];
     /** The field of the id, which every model has. */
-    readonly id: Field<T, number>;
-    /** Changes when an entity is created or deleted, which is when a list of them may have a different content. */
+    readonly id: Field<T, IdOf<T>>;
+    /**
+     * Changes when an entity is created or deleted, which is when a list of them may have a different content. An
+     * application bumps it itself when it learns that the server has others now, as by a push.
+     */
     readonly revision = signal(0);
     /**
      * Counts the saves and deletes of entities of the model, for what the server works out from all of them and is
@@ -1255,13 +1284,13 @@ export class Model<T extends Entity = Entity> {
      * or deleted, as what stocks have when stock is moved. Lists of them are fetched again afterwards.
      */
     affectsListsOf: readonly { readonly revision: Signal<number> }[] = [];
-    readonly #entities = new Map<number, EntityObject>();
+    readonly #entities = new Map<EntityId, EntityObject>();
     readonly #paths = new Map<string, Field>();
     /** By kind and name: the kind of a value inside JSON is what the one who asks for the field says it is. */
     readonly #pathsInsideJson = new Map<string, Field>();
     readonly #Entity: new () => EntityObject;
-    #loading: { ids: Set<number>; done: Promise<void> } | undefined;
-    readonly #asked = new Map<number, Promise<void>>();
+    #loading: { ids: Set<EntityId>; done: Promise<void> } | undefined;
+    readonly #asked = new Map<EntityId, Promise<void>>();
 
     /** The fields are those of the entity: one that is missing, unknown or of another kind than its type is a compile error. */
     constructor(name: string, path: string, fields: SpecsOf<T>) {
@@ -1271,7 +1300,7 @@ export class Model<T extends Entity = Entity> {
         this.fieldList = Object.entries({id: "number", ...fields} as Record<string, FieldSpec>)
             .map(([fieldName, spec]) => new Field<T>(model, fieldName, spec));
         this.fields = Object.fromEntries(this.fieldList.map(field => [field.name, field])) as FieldsOf<T>;
-        this.id = this.fieldList[0] as Field<T, number>;
+        this.id = this.fieldList[0] as Field<T, IdOf<T>>;
         this.#Entity = class extends EntityObject {
         };
         Object.defineProperty(this.#Entity.prototype, "$model", {value: model});
@@ -1306,7 +1335,7 @@ export class Model<T extends Entity = Entity> {
      * The entities that the server changes when one of this model is saved or deleted, as a bill when it is paid.
      * They are fetched again before the save or the delete is done.
      */
-    affects?(entity: T): readonly (Ref<Entity> | null | undefined)[];
+    affects?(entity: T): readonly (Ref<AnyEntity> | null | undefined)[];
 
     /**
      * The field at a path that is written in the code, through references: `status.type`, or through a relation to
@@ -1395,7 +1424,7 @@ export class Model<T extends Entity = Entity> {
      * room for a missing one, and a list that stays empty is not sent when the entity is saved.
      */
     create(values: Partial<T> = {}): T {
-        const entity = this.#entity(--lastTemporaryId);
+        const entity = this.#newEntity();
         entity.$isLoaded = true;
         this.fieldList.filter(field => field.many).forEach(field => entity.$server[field.name] = []);
         Object.assign(entity, values);
@@ -1431,24 +1460,25 @@ export class Model<T extends Entity = Entity> {
 
     /** Takes an entity as the server sent it, in full or as an id, and returns its one object. */
     ingest(json: Json): T {
-        if (typeof json === "number") {
-            return this.#entity(json) as unknown as T;
+        if (typeof json === "number" || typeof json === "string") {
+            return this.#entity(this.#checked(json)) as unknown as T;
         }
         const object = json as JsonObject;
-        const entity = typeof object.id === "number" ? this.#entity(object.id) : this.#entity(--lastTemporaryId);
+        const {id} = object;
+        const entity = id === null || id === undefined ? this.#newEntity() : this.#entity(this.#checked(id));
         entity.$apply(object);
         return entity as unknown as T;
     }
 
     /** The entity with this id, if anything has mentioned it. */
-    peek(id: number): T | undefined {
+    peek(id: IdOf<T>): T | undefined {
         return this.#entities.get(id) as T | undefined;
     }
 
     /** Asks the server for the entity, also when it is loaded already. */
-    async fetch(id: number): Promise<T> {
+    async fetch(id: IdOf<T>): Promise<T> {
         const askedAt = savesAnswered;
-        const response = await api.request<{ data: JsonObject }>("GET", `${this.path}/${id}`);
+        const response = await api.request<{ data: JsonObject }>("GET", this.$addressOf(id));
         return takingIn(askedAt, () => this.ingest(response.data));
     }
 
@@ -1534,7 +1564,7 @@ export class Model<T extends Entity = Entity> {
             return asked;
         }
         if (!this.#loading) {
-            const ids = new Set<number>();
+            const ids = new Set<EntityId>();
             const done = Promise.resolve().then(async () => {
                 this.#loading = undefined;
                 try {
@@ -1595,7 +1625,7 @@ export class Model<T extends Entity = Entity> {
                 [holder.name, ...inner?.names ?? []])
             : new Field(this as Model, name, spec, insideJson(holder, keys, () => field), [holder.name, keys[0]!]);
         if (inner && !each) {
-            field.through = throughReference(holder, inner, referred as (entity: unknown) => Entity | null);
+            field.through = throughReference(holder, inner, referred as (entity: unknown) => AnyEntity | null);
         }
         const endsInsideJson = inner ? holder.target.#pathsInsideJson.get(`${kind} ${rest}`) === inner : !holder.isRelation;
         if (endsInsideJson) {
@@ -1610,29 +1640,57 @@ export class Model<T extends Entity = Entity> {
      * Gives a saved entity the id of the server, and so the new children that were sent with it: they stay the
      * objects that the page works with, and keep what was changed in them while the save was on its way. The server
      * makes the new children in the order they were sent, so the ones it tells of for the first time are those, by
-     * rising id.
+     * rising id. Ids that are texts say nothing of an order, so there it is the order of the answer.
      */
     #keep(entity: EntityObject, json: JsonObject, sent: ReadonlyMap<EntityObject, unknown>): void {
-        if (typeof json.id === "number" && json.id !== entity.id) {
+        if (json.id !== null && json.id !== undefined && json.id !== entity.id) {
+            const id = this.#checked(json.id);
             this.#entities.delete(entity.id);
-            entity.$server.id = json.id;
-            this.#entities.set(json.id, entity);
+            entity.$server.id = id;
+            entity.$isTemporary = false;
+            this.#entities.set(id, entity);
             entity.$changed(["id"]);
         }
         this.fieldList.filter(field => field.owned && field.name in json).forEach(field => {
             const target = field.target as Model;
             const created = entity.$ownedChildren(field).filter(child => child.isNew && sent.has(child));
             const arrived = [json[field.name]].flat()
-                .filter((item): item is JsonObject & { id: number } => typeof item === "object" && item !== null
-                    && typeof (item as JsonObject).id === "number" && !target.peek((item as JsonObject).id as number))
-                .sort((one, other) => one.id - other.id);
+                .filter((item): item is JsonObject & { id: EntityId } => isJsonObject(item)
+                    && ["number", "string"].includes(typeof item.id) && !target.#entities.has(item.id as EntityId))
+                .sort((one, other) => target.#hasTextIds ? 0 : Number(one.id) - Number(other.id));
             if (created.length === arrived.length) {
                 created.forEach((child, index) => target.#keep(child, arrived[index]!, sent));
             }
         });
     }
 
-    #entity(id: number): EntityObject {
+    get #hasTextIds(): boolean {
+        return this.id.kind === "string";
+    }
+
+    $addressOf(id: EntityId): string {
+        return `${this.path}/${encodeURIComponent(id)}`;
+    }
+
+    /** An id of the other kind would never be found again, and every answer would make another entity of it. */
+    #checked(id: Json): EntityId {
+        if (typeof id !== (this.#hasTextIds ? "string" : "number")) {
+            throw new Error(`The server sent ${JSON.stringify(id)} as the id of a ${this.name}, whose ids are declared `
+                + `as ${this.#hasTextIds ? "texts" : "numbers"}. A model has texts as ids when its entity extends `
+                + "Entity<string> and its fields have `id: \"string\"`.");
+        }
+        return id as EntityId;
+    }
+
+    /** One that the server does not know yet, under an id that is made up here. */
+    #newEntity(): EntityObject {
+        const number = --lastTemporaryId;
+        const entity = this.#entity(this.#hasTextIds ? `new:${number}` : number);
+        entity.$isTemporary = true;
+        return entity;
+    }
+
+    #entity(id: EntityId): EntityObject {
         let entity = this.#entities.get(id);
         if (!entity) {
             entity = new this.#Entity();

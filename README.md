@@ -18,7 +18,7 @@ Until it is on npm, install the built package of a [release](https://github.com/
 its address:
 
 ```sh
-npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.6/juis-2.0.0-alpha.6.tgz
+npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.7/juis-2.0.0-alpha.7.tgz
 ```
 
 npm 12 fetches from an address outside the registry only where a project asks for it: put `allow-remote=root` in
@@ -154,7 +154,8 @@ const Bill = new Model<Bill>("Bill", "bills", {
 });
 ```
 
-In an application of any size, generate these declarations from the entities of the server.
+In an application of any size, generate these declarations from the classes of the server: its entities, and whatever
+else it sends, see [below](#everything-the-server-sends-is-a-model).
 
 - **One object per entity.** Whatever the server sends about bill 7 lands in the same object, so every view of it
   shows the same values. The fields of an entity are signals underneath: reading `bill.number` in a function child
@@ -246,6 +247,61 @@ const pay = new Action(async (bill: Bill) => {
 h("button", {type: "button", disabled: () => pay.busy.value, onclick: () => pay.run(bill)}, "Mark as paid")
 ```
 
+### Everything the server sends is a model
+
+A model is not a database table. It is anything the server sends that can be told apart by an id, stored or worked out
+for the one who asks: a standing in a league, a quote, the totals of a month, a summary of a customer. Declare those as
+models too, also when they are only read and come from an endpoint of their own. As plain data from `api.request` they
+would be another copy in every view, without references, labels, cells or lists that follow their options, and each
+application would end up writing its own way of fetching and keeping them.
+
+What tells them apart is often the id of something else, or a key. An id is a number unless the entity says otherwise,
+with `Entity<string>` in its type and `id: "string"` in its fields:
+
+```ts
+/** Worked out by the server for each customer, and only read. Its id is that of the customer. */
+interface CustomerSummary extends Entity {
+    readonly customer: Ref<Contact>;
+    readonly unpaid: number;
+    readonly rate: Ref<ExchangeRate> | null;
+}
+
+/** The id is the code of the currency. */
+interface ExchangeRate extends Entity<string> {
+    readonly rate: number;
+    readonly history: readonly { day: string; rate: number }[];
+}
+
+const CustomerSummary = new Model<CustomerSummary>("CustomerSummary", "reports/customers", {
+    customer: {to: "Contact"},
+    unpaid: "number",
+    rate: {to: "ExchangeRate"},
+});
+const ExchangeRate = new Model<ExchangeRate>("ExchangeRate", "exchange-rates", {
+    id: "string",
+    rate: "number",
+    history: "json",
+});
+```
+
+- **What it takes of the server** is an `id` in each row and the first two requests [below](#what-the-server-has-to-speak):
+  a list at the path and one of them at `<path>/<id>`. What an endpoint wants to know besides goes in the `query` of the
+  options of a `Query`.
+- **What has an id of its own is a reference**, `{to: "Contact"}`, and not a number that a view looks up. What has none,
+  as the days of a history, is `"json"`.
+- **`readonly` in the type** of what is only read makes the compiler refuse to assign it.
+- **When it may have changed**, bump `ExchangeRate.revision`: every `Query` of the model that is shown fetches again,
+  and in the entities that come back only the fields with another value run anything. JuiS does it when an entity is
+  created or deleted, `affectsListsOf` when one of another model is saved, and the application where it is told by the
+  server, by a push or a poll:
+
+```ts
+ExchangeRate.revision.update(count => count + 1);
+```
+
+`api.request` is left for what has no identity: a command that is not the save of an entity, and an answer to one
+question that nobody else will ask, as a price for what is typed in a form.
+
 ### What the server has to speak
 
 The data layer speaks one REST dialect, under `/api`. In outline:
@@ -258,6 +314,8 @@ The data layer speaks one REST dialect, under `/api`. In outline:
 | `PATCH <path>/<id>`         | Changes the fields in the body, and no others                                        |
 | `DELETE <path>/<id>`        | Deletes an entity                                                                    |
 | `POST <path>/<id>/<field>`  | Uploads the file of a field, as the multipart form field `file`                      |
+
+A model that is only read needs the first two. The id in an address is URL-encoded, which matters where ids are texts.
 
 A list is narrowed by request headers: `Where` (the filter as JSON), `Order-By`, `First-Row`, `Max-Rows`,
 `Suggestion-Filter` (a text search) and `aggregations`. An error is answered as `{error: "what went wrong"}`.

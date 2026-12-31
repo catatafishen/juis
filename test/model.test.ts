@@ -1167,3 +1167,64 @@ test("reverting drops a chosen file", () => {
     assert.equal(letterhead.chosenFile(logo), undefined);
     assert.ok(!letterhead.isDirty);
 });
+
+interface Currency extends Entity<string> {
+    name: string | null;
+    peg: Ref<Currency> | null;
+}
+
+interface Rate extends Entity {
+    currency: Ref<Currency> | null;
+    rate: number | null;
+}
+
+const Currency = new Model<Currency>("Currency", "currencies", {id: "string", name: "string", peg: {to: "Currency"}});
+const Rate = new Model<Rate>("Rate", "rates", {currency: {to: "Currency"}, rate: "number"});
+
+test("an entity whose id is a text is one object, also where something refers to it", () => {
+    const euro = Currency.ingest({id: "EUR", name: "Euro"});
+    assert.equal(Currency.ingest({id: "EUR", name: "The euro"}), euro);
+    assert.equal(euro.name, "The euro");
+    assert.equal(euro.isNew, false);
+    const rate = Rate.ingest({id: 1, currency: "EUR", rate: 1});
+    assert.equal(rate.currency, euro);
+    const id: string = rate.currency!.id;
+    assert.equal(id, "EUR");
+    assert.equal(Currency.peek("EUR"), euro);
+});
+
+test("entities with texts as ids are fetched by them, together and one by one", async () => {
+    let calls = serverAnswering({data: [{id: "SEK", name: "Krona"}, {id: "a/b", name: "Odd"}], metadata: {}});
+    const rates = Rate.ingest({id: 2, currency: "SEK"});
+    const other = Rate.ingest({id: 3, currency: "a/b"});
+    await Promise.all([rates.currency!.loadIfNeeded(), other.currency!.loadIfNeeded()]);
+    assert.deepEqual(JSON.parse(decodeURI(calls[0]!.headers["where"]!)), {f1: "id", o: "in", v: ["SEK", "a/b"]});
+    assert.equal(rates.currency!.loaded?.name, "Krona");
+    calls = serverAnswering({data: {id: "a/b", name: "Odder"}});
+    await other.currency!.reload();
+    assert.equal(calls[0]!.url, "/api/currencies/a%2Fb");
+    assert.deepEqual(eq(Rate.fields.currency, rates.currency!).json, {f1: "currency.id", o: "=", v: "SEK"});
+});
+
+test("a new entity whose ids are texts gets the one that the server gives it", async () => {
+    const calls = serverAnswering({data: {id: "NOK", name: "Krone"}}, {data: {id: "NOK", name: "Crown"}});
+    const krone = Currency.create({name: "Krone"});
+    assert.equal(krone.isNew, true);
+    assert.equal(typeof krone.id, "string");
+    await krone.save();
+    assert.equal(krone.id, "NOK");
+    assert.equal(krone.isNew, false);
+    assert.equal(Currency.peek("NOK"), krone);
+    krone.name = "Crown";
+    await krone.save();
+    assert.deepEqual(calls.map(call => `${call.method} ${call.url}`), ["POST /api/currencies", "PATCH /api/currencies/NOK"]);
+});
+
+test("an id of another kind than the model has is refused, and not made another entity each time", () => {
+    assert.throws(() => Contact.ingest({id: "7", name: "Ada"}), /"7" as the id of a Contact, whose ids are declared as numbers/);
+    assert.throws(() => Currency.ingest({id: 7, name: "Seven"}), /declared as texts/);
+    // @ts-expect-error A model whose ids are texts has to say so
+    void (() => new Model<Currency>("Undeclared", "undeclared", {name: "string", peg: {to: "Currency"}}));
+    // @ts-expect-error A model whose ids are numbers has none that are texts
+    void (() => new Model<Contact>("Wrong", "wrong", {id: "string", name: "string"}));
+});

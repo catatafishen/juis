@@ -40,6 +40,34 @@ const Bill = new Model<Bill>("Bill", "bills", {
     contact: {to: "Contact"},
 });
 
+/** Worked out by the server for each customer, and only read. Its id is that of the customer. */
+interface CustomerSummary extends Entity {
+    readonly customer: Ref<Contact>;
+    readonly unpaid: number;
+    readonly rate: Ref<ExchangeRate> | null;
+}
+
+/** The id is the code of the currency. */
+interface ExchangeRate extends Entity<string> {
+    readonly rate: number;
+    readonly history: readonly { day: string; rate: number }[];
+}
+
+export const CustomerSummary = new Model<CustomerSummary>("CustomerSummary", "reports/customers", {
+    customer: {to: "Contact"},
+    unpaid: "number",
+    rate: {to: "ExchangeRate"},
+});
+const ExchangeRate = new Model<ExchangeRate>("ExchangeRate", "exchange-rates", {
+    id: "string",
+    rate: "number",
+    history: "json",
+});
+
+export const rateList = h("ul");
+export const rates = new Query(ExchangeRate, () => ({}), rateList);
+ExchangeRate.revision.update(count => count + 1);
+
 api.headers.Authorization = "Bearer …";
 
 const t = lexicon({

@@ -1,5 +1,5 @@
 import {misuse, type Reactive, read, type Signal, signal} from "../core/signals.ts";
-import type {Entity, Field, FieldKind, FieldWrapper, Model, Ref} from "../data/model.ts";
+import type {AnyEntity, Entity, Field, FieldKind, FieldWrapper, Model, Ref} from "../data/model.ts";
 import {inLanguage} from "../i18n/i18n.ts";
 import type {Component} from "../ui/component.ts";
 
@@ -134,14 +134,14 @@ function given(): Defaults {
 
 // The views of all fields are kept together, so they have the types of their fields only where they go in and come out
 const fieldViews = new WeakMap<Field, { view: unknown; texts: FieldTexts | undefined }>();
-const modelViews = new WeakMap<Model, unknown>();
-const reported = new WeakSet<Model>();
+const modelViews = new WeakMap<Model<AnyEntity>, unknown>();
+const reported = new WeakSet<Model<AnyEntity>>();
 
 /**
  * Says how a model and its fields are shown. The model itself stays free of anything visual. Every model that is
  * shown has to be presented, also one with nothing to say: `present(Unit, {})`.
  */
-export function present<T extends Entity>(model: Model<T>, view: ModelView<T>): void {
+export function present<T extends AnyEntity>(model: Model<T>, view: ModelView<T>): void {
     if (modelViews.has(model)) {
         throw new Error(`${model.name} is presented twice, and only one of the two could be how it is shown`);
     }
@@ -168,7 +168,7 @@ export function present<T extends Entity>(model: Model<T>, view: ModelView<T>): 
  * A model that is shown without having been presented would look almost right: default cells, names for labels. That
  * is what happens when the module that presents it was never imported, so it is misuse, told once for a model.
  */
-function unpresented(model: Model): void {
+function unpresented(model: Model<AnyEntity>): void {
     if (!reported.has(model)) {
         misuse(new Error(`${model.name} is shown but was never presented. Import the module that presents it, or say `
             + `that it has no view of its own: present(${model.name}, {})`));
@@ -206,7 +206,7 @@ export const fieldViewOf = <V>(shown: AnyField<unknown, V>): FieldView<Entity, V
     return (shown instanceof Viewed ? {...presented, ...shown.view} : presented) as FieldView<Entity, V>;
 };
 
-export function modelViewOf<T extends Entity>(model: Model<T>): ModelView<T> {
+export function modelViewOf<T extends AnyEntity>(model: Model<T>): ModelView<T> {
     if (!modelViews.has(model)) {
         unpresented(model);
     }
@@ -271,7 +271,7 @@ export const withView = <T, V>(shown: AnyField<T, V>, view: FieldView<T, V>): Vi
  * Of an entity that is saved already, only a field that was changed is looked at: what it was saved with is not the
  * form's to refuse.
  */
-export function problemOf<T extends Entity>(shown: AnyField<T>, entity: T): string | undefined {
+export function problemOf<T extends AnyEntity>(shown: AnyField<T>, entity: T): string | undefined {
     const field = fieldIn(shown);
     if (!entity.isNew && !field.isDirty(entity)) {
         return undefined;
@@ -285,28 +285,28 @@ export function problemOf<T extends Entity>(shown: AnyField<T>, entity: T): stri
     return problem && `${labelOf(shown)} ${problem}`;
 }
 
-const refusals = new WeakMap<Entity, Signal<boolean>>();
+const refusals = new WeakMap<AnyEntity, Signal<boolean>>();
 
-function refusalOf(entity: Entity): Signal<boolean> {
+function refusalOf(entity: AnyEntity): Signal<boolean> {
     const refusal = refusals.get(entity) ?? signal(false);
     refusals.set(entity, refusal);
     return refusal;
 }
 
 /** Whether the last form that asked {@link invalidReason} about the entity was refused, for a form to show why. */
-export const wasRefused = (entity: Entity): boolean => refusalOf(entity).value;
+export const wasRefused = (entity: AnyEntity): boolean => refusalOf(entity).value;
 
 /**
  * Why the fields of a form cannot be saved as they are in the entity: the problem of the first field that has one,
  * or undefined when nothing stands in the way. The answer is remembered for {@link wasRefused}.
  */
-export function invalidReason<T extends Entity>(fields: readonly AnyField<T>[], entity: T): string | undefined {
+export function invalidReason<T extends AnyEntity>(fields: readonly AnyField<T>[], entity: T): string | undefined {
     const reason = fields.map(field => problemOf(field, entity)).find(Boolean);
     refusalOf(entity).value = !!reason;
     return reason;
 }
 
-export function titleOf<T extends Entity>(model: Model<T>, entity: T): string {
+export function titleOf<T extends AnyEntity>(model: Model<T>, entity: T): string {
     const {title} = modelViewOf(model);
     if (title) {
         return title(entity);
@@ -319,28 +319,31 @@ export function titleOf<T extends Entity>(model: Model<T>, entity: T): string {
  * Whether the user may change the entity, as its model says. An entity that is not saved yet is theirs to fill in.
  * A rule that should not follow what a form is being filled with reads `field.savedValue(entity)`.
  */
-export const mayEdit = <T extends Entity>(model: Model<T>, entity: T): boolean =>
+export const mayEdit = <T extends AnyEntity>(model: Model<T>, entity: T): boolean =>
     entity.isNew || (modelViewOf(model).editable?.(entity) ?? true);
 
-export const mayDelete = <T extends Entity>(model: Model<T>, entity: T): boolean =>
+export const mayDelete = <T extends AnyEntity>(model: Model<T>, entity: T): boolean =>
     modelViewOf(model).deletable?.(entity) ?? true;
 
 /** Whether the user may change the field of an entity that they may change. A field that cannot be set never is. */
-export function mayEditField<T extends Entity>(shown: AnyField<T>, entity: T): boolean {
+export function mayEditField<T extends AnyEntity>(shown: AnyField<T>, entity: T): boolean {
     const field = fieldIn(shown);
     return field.isWritable && (modelViewOf(field.model as Model<T>).fieldEditable?.(entity, field) ?? true);
 }
 
 /** How the model of an entity shows it where something refers to it: the cell of its view, or else its title. */
-export function entityCell<T extends Entity>(model: Model<T>, entity: T): Shown {
+export function entityCell<T extends AnyEntity>(model: Model<T>, entity: T): Shown {
     const {cell} = modelViewOf(model);
     return cell ? cell(entity) : titleOf(model, entity);
 }
 
+/** What the application shows for any entity takes one whose id is a number, as nearly all are. See {@link Defaults}. */
+const handed = (entity: AnyEntity) => entity as Entity;
+
 /** What stands for an entity that something refers to. Nothing until it is loaded, which reading it here starts. */
-export function referenceCell<T extends Entity>(model: Model<T>, reference: Ref<T> | null): Shown {
-    const entity = reference?.loaded;
-    return entity ? given().reference(model as Model, entity) : "";
+export function referenceCell<T extends AnyEntity>(model: Model<T>, reference: Ref<T> | T | null): Shown {
+    const entity = reference?.loaded as T | undefined;
+    return entity ? given().reference(model as unknown as Model, handed(entity)) : "";
 }
 
 /** The field that the server sorts by for a column that shows the field, or undefined when a list cannot be sorted by it. */
@@ -367,42 +370,42 @@ export function orderFieldOf<T>(shown: AnyField<T>): Field<T> | undefined {
  * What a table shows for a field of an entity. A value that is not saved yet is shown as the application marks
  * such values, see {@link Defaults.unsaved}.
  */
-export function cellOf<T extends Entity>(shown: AnyField<T>, entity: T): Shown {
+export function cellOf<T extends AnyEntity>(shown: AnyField<T>, entity: T): Shown {
     const cell = valueCell(shown, entity);
     const {unsaved} = given();
     return unsaved && !entity.isNew && fieldIn(shown).isDirty(entity)
-        ? unsaved(cell, () => savedCell(shown, entity), shown, entity) : cell;
+        ? unsaved(cell, () => savedCell(shown, entity), shown, handed(entity)) : cell;
 }
 
 /**
  * The cell of the saved value of the field, or undefined where there is none to show: a value that is worked out has
  * no saved value, and the rows that an entity owns are the same rows saved or not, so their cell is what they are now.
  */
-export function savedCell<T extends Entity>(shown: AnyField<T>, entity: T): Shown | undefined {
+export function savedCell<T extends AnyEntity>(shown: AnyField<T>, entity: T): Shown | undefined {
     const field = fieldIn(shown);
     return field.isWorkedOut || (field.through?.field ?? field).owned
         ? undefined : valueCell(shown, entity, field.savedValue(entity));
 }
 
-function valueCell<T extends Entity>(shown: AnyField<T>, entity: T, value = fieldIn(shown).get(entity)): Shown {
+function valueCell<T extends AnyEntity>(shown: AnyField<T>, entity: T, value = fieldIn(shown).get(entity)): Shown {
     const field = fieldIn(shown);
     const {cell: custom} = fieldViewOf(shown);
     if (custom) {
-        const holder = field.through ? field.through.holder(entity) as Entity | undefined : entity;
-        return holder ? custom(value, holder) : "";
+        const holder = field.through ? field.through.holder(entity) as AnyEntity | undefined : entity;
+        return holder ? custom(value, handed(holder)) : "";
     }
     if (field.kind === "relation") {
         return field.many
-            ? given().list((value as Entity[]).map(item => referenceCell(field.target, item)))
-            : referenceCell(field.target, value as Entity | null);
+            ? given().list((value as AnyEntity[]).map(item => referenceCell(field.target, item)))
+            : referenceCell(field.target, value as AnyEntity | null);
     }
     if (value === null || value === undefined) {
         return "";
     }
-    return given().cells[field.kind](value as never, shown, entity);
+    return given().cells[field.kind](value as never, shown, handed(entity));
 }
 
 /** What changes a field of an entity, on its own. What is typed goes to the entity at once. */
-export const editorOf = <T extends Entity>(shown: AnyField<T>, entity: T): Component =>
+export const editorOf = <T extends AnyEntity>(shown: AnyField<T>, entity: T): Component =>
     // The kind of a field stands for the type of its values here, which the types of the editors cannot follow
-    ((fieldViewOf(shown).editor ?? given().editors[fieldIn(shown).kind]) as FieldEditor)(shown, entity);
+    ((fieldViewOf(shown).editor ?? given().editors[fieldIn(shown).kind]) as unknown as FieldEditor<T>)(shown, entity);

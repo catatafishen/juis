@@ -1,5 +1,5 @@
 import {batch, isTracking, misuse, signal} from "../core/signals.ts";
-import {type Entity, type ListOptions, loadFailed, type Model, type Page} from "./model.ts";
+import {type AnyEntity, type ListOptions, loadFailed, type Model, type Page} from "./model.ts";
 
 /**
  * A list of entities that follows its options. It fetches again when the options change and when an entity of the
@@ -8,7 +8,7 @@ import {type Entity, type ListOptions, loadFailed, type Model, type Page} from "
  * view shows it only where it has something of its own to show. It is an effect that fetches again: the one of the
  * owner, or one of the caller around {@link fetch} for a query made with {@link fetchedByCaller}.
  */
-export class Query<T extends Entity> {
+export class Query<T extends AnyEntity> {
     readonly rows = signal<readonly T[]>([]);
     readonly total = signal(0);
     readonly aggregates = signal<Page<T>["aggregates"]>(new Map());
@@ -34,7 +34,7 @@ export class Query<T extends Entity> {
      * A query that fetches nothing by itself: the caller calls {@link fetch}, in an effect when the list is to
      * follow its options, as where the effect has to come after others of the caller.
      */
-    static fetchedByCaller<T extends Entity>(model: Model<T>, options: () => ListOptions<T> | undefined): Query<T> {
+    static fetchedByCaller<T extends AnyEntity>(model: Model<T>, options: () => ListOptions<T> | undefined): Query<T> {
         return new Query(model, options, {effect: () => undefined});
     }
 

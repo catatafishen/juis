@@ -9,7 +9,7 @@ export {
     api, asc, count, desc, EntityObject, Field, loadAndRead, Model, onLoadFailure, onUnknownField, readsUnsaved, sum,
 } from "./data/model.ts";
 export type {
-    Aggregate, Entity, ExportColumn, ExportFormat, ExportOptions, FieldKind, FieldName, FieldSpec, ListOptions, Order, Page, PathValue,
-    Ref, SaveOptions, Saving, ValueOfKind,
+    Aggregate, AnyEntity, Entity, EntityId, ExportColumn, ExportFormat, ExportOptions, FieldKind, FieldName, FieldSpec,
+    IdOf, ListOptions, Order, Page, PathValue, Ref, SaveOptions, Saving, ValueOfKind,
 } from "./data/model.ts";
 export {Query} from "./data/query.ts";
