@@ -18,7 +18,7 @@ Until it is on npm, install the built package of a [release](https://github.com/
 its address:
 
 ```sh
-npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.13/juis-2.0.0-alpha.13.tgz
+npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.14/juis-2.0.0-alpha.14.tgz
 ```
 
 npm 12 fetches from an address outside the registry only where a project asks for it: put `allow-remote=root` in
@@ -440,6 +440,9 @@ commands beside it. It is an example and cannot be imported.
   these, as a cursor. An adapter that gives `next` gets it back in `request.after`, and gives undefined for it at the end;
   one that only gives `total` gets a `request.firstRow`. A server that gives fewer rows than `maxRows` at once is asked on,
   so an adapter need not.
+- **A list may have an id in the place of a row**, for a server that does not write out what the application has already.
+  An entity that is here is shown as it is known, and JuiS asks `get` for the others. Give the id as it is: `{id}` is a row,
+  whose other fields are missing. `get` itself always gives rows.
 - **`absentFields`** says what it means that a row lacks a field: `"empty"` if the server leaves out what has no value, or
   `"unsent"` if it writes null for that. There is no default, as the wrong one shows values that are gone.
 - **`whole()`** gives all that is known of the entity with this save in it, and all that it owns in full, for a server that

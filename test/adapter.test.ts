@@ -239,6 +239,52 @@ test("sums come back for what they were asked of, and the total is of every row"
     assert.equal(page.aggregates.get(pages), 1600);
 });
 
+test("a list may have ids in the place of rows, and those that are not known are got in one call", async () => {
+    Book.ingest({id: 51, title: "Emma"});
+    put("Book", {id: 52, title: "Persuasion"}, {id: 53, title: "Sanditon"});
+    adapter.list = async () => ({rows: [53, 51, 52], total: 3});
+    const {rows, total} = await Book.list();
+    assert.deepEqual(rows.map(book => book.title), ["Sanditon", "Emma", "Persuasion"]);
+    assert.equal(total, 3);
+    await Book.list();
+    assert.deepEqual(calls, ["get Book 53,52"]);
+});
+
+test("an id among rows is not asked for when the entity is written out later in the answer", async () => {
+    interface Part extends Entity {
+        name: string | null;
+        whole: Ref<Part> | null;
+    }
+
+    const Part = new Model<Part>("Part", "parts", {name: "string", whole: {to: "Part"}});
+    adapter.list = async () => ({rows: [1, {id: 2, name: "Wheel", whole: {id: 1, name: "Car", whole: null}}], total: 2});
+    assert.deepEqual((await Part.list()).rows.map(part => part.name), ["Car", "Wheel"]);
+    assert.deepEqual(calls, []);
+});
+
+test("an id in a list that does not exist is left out, and the list goes on where the server was", async () => {
+    put("Book", {id: 61, title: "Emma"}, {id: 63, title: "Sanditon"});
+    const all = [61, 62, 63];
+    const asked: unknown[] = [];
+    adapter.list = async (_model, {firstRow = 0, maxRows}) => {
+        asked.push([firstRow, maxRows]);
+        return {rows: all.slice(firstRow, firstRow + 2), total: all.length};
+    };
+    const {rows, more} = await Book.list({maxRows: 3});
+    assert.deepEqual(rows.map(book => book.id), [61, 63]);
+    assert.deepEqual(asked, [[0, 3], [2, 1]]);
+    assert.equal(more, undefined);
+});
+
+test("a list fails when the entities of its ids cannot be got", async () => {
+    adapter.list = async () => ({rows: [71], total: 1});
+    adapter.get = () => Promise.reject(new Error("The server is away"));
+    await assert.rejects(Book.list(), /The server is away/);
+    put("Book", {id: 71, title: "Emma"});
+    adapter.get = inMemory.get;
+    assert.equal((await Book.list()).rows[0]!.title, "Emma");
+});
+
 test("what the application adds goes to the adapter as it is", async () => {
     const extras: unknown[] = [];
     adapter.list = (model, request) => {
@@ -280,6 +326,10 @@ test("an answer that is not what an adapter gives is refused where it comes in, 
     await assert.rejects(Book.list(), /gave undefined as the total of Book/);
     broken({list: () => ({rows: [{title: "Emma"}], total: 1})});
     await assert.rejects(Book.list(), /gave \{"title":"Emma"\} for Book, where a row has an id that is a number/);
+    broken({list: () => ({rows: ["7"], total: 1})});
+    await assert.rejects(Book.list(), /gave "7" for Book, where a row has an id that is a number/);
+    broken({get: () => [7]});
+    await assert.rejects(Book.fetch(7), /get of the adapter gave 7 for Book/);
     broken({list: () => ({rows: [], total: 0})});
     await assert.rejects(Book.list({aggregates: [sum(Book.fields.pages)]}), /asked for 1 aggregates of Book and gave undefined/);
     broken({get: () => [{id: 8}]});

@@ -76,7 +76,8 @@ sources under `node_modules/juis/src` are documented and are the reference.
     server that speaks OData that is `odata({…})`, which is not copied or rewritten. Look there before you add an endpoint or an option. Another option for a list or a save is declared in `ListExtras` or
     `SaveExtras` and read there. A list with "show more" is `query.loadMore()` and `query.hasMore`, and not a
     `maxRows` that grows. `query.total` may be undefined. An adapter never leaves out a part of a request that it cannot do: it throws. It
-    gives `get` without the rows that do not exist, and throws for nothing else than failures.
+    gives `get` without the rows that do not exist, and throws for nothing else than failures. Where the server lists only an
+    id, `list` gives that id and never `{id}`, which would be an entity without values: JuiS gets what it does not know.
 19. **What the user does is a create, a change, a delete or an action of a model, in this order of preference.** Making
     something (an order, a message, a proposal, an item in a queue) is `create({…}).save()`, deciding a value is setting
     the field and `save()`, taking back is `delete()`, and what sets no value is `Model.action("name")`, declared once

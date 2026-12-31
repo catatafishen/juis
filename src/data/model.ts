@@ -1725,12 +1725,13 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
             ...maxRows !== undefined && {maxRows},
             aggregates: aggregates.map(({kind, field}) => ({kind, field: infoOf(field)})),
         });
-        const rows = takingIn(askedAt, () => batch(() => answer.rows.map(row => this.ingest(row))));
+        const listed = takingIn(askedAt, () => batch(() => answer.rows.map(row => this.ingest(row))));
+        const rows = await this.#withoutMissing(listed);
         const {total, next} = answer;
-        const reached = (from.firstRow ?? 0) + rows.length;
+        const reached = (from.firstRow ?? 0) + listed.length;
         // Where a list is only counted, an answer without rows is at its end, whatever the count says
         const following = next !== undefined ? {after: next}
-            : !("next" in answer) && rows.length > 0 && reached < total! ? {firstRow: reached} : undefined;
+            : !("next" in answer) && listed.length > 0 && reached < total! ? {firstRow: reached} : undefined;
         const page: Page<T> = {
             rows, total,
             aggregates: new Map(aggregates.flatMap((aggregate, index) => {
@@ -1741,8 +1742,8 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
         if (!following) {
             return page;
         }
-        if (maxRows !== undefined && rows.length < maxRows) {
-            const rest = await this.#page(request, following, maxRows - rows.length, []);
+        if (maxRows !== undefined && listed.length < maxRows) {
+            const rest = await this.#page(request, following, maxRows - listed.length, []);
             // A row that moved down the list on the way is in both
             const more = rest.more;
             return {
@@ -1751,6 +1752,16 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
             };
         }
         return {...page, more: (wanted = maxRows) => this.#page(request, following, wanted, [])};
+    }
+
+    /** Fetches the entities of a list that only their ids are known of, and leaves out those that the server does not have. */
+    async #withoutMissing(listed: T[]): Promise<T[]> {
+        const unknown = (listed as unknown as EntityObject[]).filter(entity => !entity.$isLoaded);
+        if (unknown.length === 0) {
+            return listed;
+        }
+        await Promise.all(unknown.map(entity => this.$fetchWithOthers(entity)));
+        return listed.filter(entity => (entity as unknown as EntityObject).$isLoaded);
     }
 
     /** Fetches a referenced entity. The references asked for in the same tick are fetched in one request. */

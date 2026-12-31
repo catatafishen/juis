@@ -106,7 +106,12 @@ export type ListAnswer = ListedRows & (
     { total: number; next?: string | undefined } | { total?: undefined; next: string | undefined });
 
 interface ListedRows {
-    rows: readonly Row[];
+    /**
+     * In the place of a row there may be its id alone, which says that the entity is in the list and nothing else of it.
+     * An entity that is here, or that is a whole row elsewhere in the answer, is then shown as it is known. JuiS asks
+     * `get` for the others, and leaves out those that do not exist.
+     */
+    rows: readonly (Row | EntityId)[];
     /** How many rows the filter and the search leave, also those that are not in `rows`. Not every server counts them. */
     total?: number | undefined;
     /**
@@ -250,11 +255,10 @@ function withEmpty(model: ModelInfo, row: Row): Row {
     return filled;
 }
 
-function checkedRows(name: Operation, model: ModelInfo, rows: readonly Row[]): readonly Row[] {
+function checkIsList(name: Operation, model: ModelInfo, rows: unknown): void {
     if (!Array.isArray(rows)) {
         throw new Error(`${name} of the adapter gave ${shown(rows)} for ${model.name} and not a list of rows`);
     }
-    return rows.map(row => checkedRow(name, model, row));
 }
 
 function checkedId(name: Operation, model: ModelInfo, id: EntityId, row: Row): Row {
@@ -269,7 +273,9 @@ function checkedId(name: Operation, model: ModelInfo, id: EntityId, row: Row): R
 export const server = {
     async list(model: ModelInfo, request: ListRequest): Promise<ListAnswer> {
         const answer = await untracked(() => operation("list", model)(model, request));
-        const rows = checkedRows("list", model, answer?.rows);
+        checkIsList("list", model, answer?.rows);
+        const idKind = model.fields[0]!.kind;
+        const rows = answer.rows.map(row => typeof row === idKind ? row : checkedRow("list", model, row));
         const {total, next} = answer;
         const isCounted = typeof total === "number" && !Number.isNaN(total);
         if (total === undefined ? !("next" in answer) : !isCounted) {
@@ -289,7 +295,9 @@ export const server = {
     },
 
     async get(model: ModelInfo, ids: readonly EntityId[]): Promise<readonly Row[]> {
-        const rows = checkedRows("get", model, await untracked(() => operation("get", model)(model, ids)));
+        const answer = await untracked(() => operation("get", model)(model, ids));
+        checkIsList("get", model, answer);
+        const rows = answer.map(row => checkedRow("get", model, row));
         const other = rows.find(row => !ids.includes(row.id));
         if (other) {
             throw new Error(`get of the adapter was asked for ${model.name} ${ids.join(", ")} and gave ${shown(other.id)}`);
