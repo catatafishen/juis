@@ -73,7 +73,8 @@ sources under `node_modules/juis/src` are documented and are the reference.
     `currentPath.value` with `startsWith`.
 18. **How the server is asked is in the adapter of the application and nowhere else**: the object given to `connect`. For a
     server that speaks OData that is `odata({…})`, which is not copied or rewritten. Look there before you add an endpoint or an option. Another option for a list or a save is declared in `ListExtras` or
-    `SaveExtras` and read there. An adapter never leaves out a part of a request that it cannot do: it throws. It
+    `SaveExtras` and read there. A list with "show more" is `query.loadMore()` and `query.hasMore`, and not a
+    `maxRows` that grows. `query.total` may be undefined. An adapter never leaves out a part of a request that it cannot do: it throws. It
     gives `get` without the rows that do not exist, and throws for nothing else than failures.
 
 ## When JuiS throws

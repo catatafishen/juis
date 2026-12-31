@@ -37,8 +37,8 @@ export interface ModelInfo {
 }
 
 /**
- * An entity as the adapter gives it: its id and its fields by their names. A field that is left out stays as it is,
- * and is empty where nothing was known. JuiS and the adapter write values in one way, in both directions:
+ * An entity as the adapter gives it: its id and its fields by their names. What it means that a field is left out is
+ * for the adapter to say, see {@link Adapter.absentFields}. JuiS and the adapter write values in one way, in both directions:
  *
  * - `date`: `"2026-12-31"`, a day without a time;
  * - `timestamp`: ISO 8601, `"2026-12-31T20:00:00.000Z"`;
@@ -88,7 +88,9 @@ export interface ListRequest {
     readonly search?: { readonly text: string; readonly fields: readonly FieldInfo[]; readonly orderBy: readonly FieldInfo[] };
     /** How many rows to leave out at the start. */
     readonly firstRow?: number;
-    /** Left out for as many as the server gives at once. */
+    /** For the rows that follow an answer, what that answer had in `next`. All else is as it was for that answer. */
+    readonly after?: string;
+    /** Left out for as many as the server gives at once. An answer may have fewer than that: the rest is asked for then. */
     readonly maxRows?: number;
     /**
      * Worked out from every row that the filter and the search leave, whichever rows are asked for. `count` is how many
@@ -99,10 +101,19 @@ export interface ListRequest {
     readonly extras: ListExtras;
 }
 
-export interface ListAnswer {
+/** What a list says of the rows that are not in it: how many there are of all, or where the next ones are, or both. */
+export type ListAnswer = ListedRows & (
+    { total: number; next?: string | undefined } | { total?: undefined; next: string | undefined });
+
+interface ListedRows {
     rows: readonly Row[];
-    /** How many rows the filter and the search leave, also those that are not in `rows`. */
-    total: number;
+    /** How many rows the filter and the search leave, also those that are not in `rows`. Not every server counts them. */
+    total?: number | undefined;
+    /**
+     * Where the rows after these are, as a cursor or an address: only the adapter reads it, and gets it back in `after`.
+     * Undefined when there are no more. An adapter that never gives it is asked for them by `firstRow`, up to `total`.
+     */
+    next?: string | undefined;
     /** One for each that was asked for, in that order, and undefined for one that the server did not work out. */
     aggregates?: readonly (number | undefined)[];
 }
@@ -116,6 +127,15 @@ export interface ListAnswer {
  * adapter reads.
  */
 export interface Adapter {
+    /**
+     * What it says that a row has no value for a field of its model. `"empty"` is for a server that leaves out what has no
+     * value: the field is then empty, whatever was known. `"unsent"` is for one that writes null for that, and leaves
+     * out what it did not send: the field stays as it is. With the wrong one, a value that was cleared on the server
+     * would still be shown, or one that is there would not. It holds for the row and what it owns, not for a row in the
+     * place of a reference, of which often only some fields are given.
+     */
+    readonly absentFields: "empty" | "unsent";
+
     /** All of the request holds for the answer. What the server cannot do is an error, never left out in silence. */
     list(model: ModelInfo, request: ListRequest): Promise<ListAnswer>;
 
@@ -139,8 +159,12 @@ export interface Adapter {
      *
      * New ones are known again in the answer by their order: by rising id where ids are numbers, and otherwise as they
      * are listed.
+     *
+     * `whole` gives all of the entity as it is to be, for a server that puts one in the place of another, or that takes a
+     * list only as a whole, as JSON Merge Patch does: each field that is known, with what this save changes in it, and
+     * everything that it owns as an object with all of its fields. What is changed and not in this save is not in it.
      */
-    change?(model: ModelInfo, id: EntityId, changes: JsonObject, extras: SaveExtras): Promise<Row>;
+    change?(model: ModelInfo, id: EntityId, changes: JsonObject, extras: SaveExtras, whole: () => JsonObject): Promise<Row>;
 
     /** Done when the entity is gone, also if it was gone already. */
     delete?(model: ModelInfo, id: EntityId): Promise<void>;
@@ -153,6 +177,10 @@ let connected: Adapter | undefined;
 
 /** Gives JuiS the way to the server. The application does so once, before it shows anything. */
 export function connect(adapter: Adapter): void {
+    if (adapter.absentFields !== "empty" && adapter.absentFields !== "unsent") {
+        throw new Error("The adapter does not say in `absentFields` what it means that a row lacks a field: \"empty\" if the "
+            + "server leaves out what has no value, \"unsent\" if it writes null for that");
+    }
     if (connected) {
         throw new Error("connect(...) was called a second time. There is one adapter for the whole application. Where "
             + "models are on several servers, that adapter chooses by the model that it is given.");
@@ -165,7 +193,9 @@ export class NotFoundError extends Error {
     override readonly name = "NotFoundError";
 }
 
-function operation<Name extends keyof Adapter>(name: Name, model: ModelInfo): NonNullable<Adapter[Name]> {
+type Operation = Exclude<keyof Adapter, "absentFields">;
+
+function operation<Name extends Operation>(name: Name, model: ModelInfo): NonNullable<Adapter[Name]> {
     if (!connected) {
         throw new Error(`${model.name} was asked for before there was a way to the server. Call connect(adapter) once, `
             + "before anything is shown: see the examples of JuiS for an adapter.");
@@ -174,15 +204,15 @@ function operation<Name extends keyof Adapter>(name: Name, model: ModelInfo): No
         throw new Error(`The adapter has no ${name}, which ${model.name} needs. Add it to the adapter, or declare a `
             + "ReadOnlyModel if nothing of it is saved from here.");
     }
-    return connected[name].bind(connected) as NonNullable<Adapter[Name]>;
+    return (connected[name] as (...args: never[]) => unknown).bind(connected) as NonNullable<Adapter[Name]>;
 }
 
 /** Fails for what the adapter has not. */
-export const needsOperation = (name: keyof Adapter, model: ModelInfo): void => void operation(name, model);
+export const needsOperation = (name: Operation, model: ModelInfo): void => void operation(name, model);
 
 const shown = (value: unknown): string => (JSON.stringify(value) ?? "undefined").slice(0, 200);
 
-function checkedRow(name: keyof Adapter, model: ModelInfo, row: Json | undefined): Row {
+function checkedRow(name: Operation, model: ModelInfo, row: Json | undefined): Row {
     const id = typeof row === "object" && row !== null && !Array.isArray(row) ? row.id : undefined;
     const kind = model.fields[0]!.kind;
     if (typeof id !== kind) {
@@ -190,38 +220,57 @@ function checkedRow(name: keyof Adapter, model: ModelInfo, row: Json | undefined
             + `a ${kind}. Give each row an id that is the same in the next answer. A model has texts as ids when its `
             + "entity extends Entity<string> or ReadOnlyEntity<string> and its fields have `id: \"string\"`.");
     }
-    return row as Row;
+    return connected!.absentFields === "empty" ? withEmpty(model, row as Row) : row as Row;
 }
 
-function checkedRows(name: keyof Adapter, model: ModelInfo, rows: readonly Row[]): readonly Row[] {
+/** The row with null for each field that it lacks, and so for what it owns. */
+function withEmpty(model: ModelInfo, row: Row): Row {
+    const filled: Row = {...row};
+    for (const {name, reference} of model.fields.slice(1)) {
+        const value = row[name];
+        const owned = (one: Json): Json => typeof one === "object" && one !== null ? withEmpty(reference!.to, one as Row) : one;
+        filled[name] = value === undefined || value === null ? null
+            : !reference?.owned ? value : Array.isArray(value) ? value.map(owned) : owned(value);
+    }
+    return filled;
+}
+
+function checkedRows(name: Operation, model: ModelInfo, rows: readonly Row[]): readonly Row[] {
     if (!Array.isArray(rows)) {
         throw new Error(`${name} of the adapter gave ${shown(rows)} for ${model.name} and not a list of rows`);
     }
-    rows.forEach(row => checkedRow(name, model, row));
-    return rows;
+    return rows.map(row => checkedRow(name, model, row));
 }
 
-function checkedId(name: keyof Adapter, model: ModelInfo, id: EntityId, row: Row): Row {
-    if (checkedRow(name, model, row).id !== id) {
+function checkedId(name: Operation, model: ModelInfo, id: EntityId, row: Row): Row {
+    const checked = checkedRow(name, model, row);
+    if (checked.id !== id) {
         throw new Error(`${name} of the adapter was given ${model.name} ${id} and answered with ${shown(row.id)}`);
     }
-    return row;
+    return checked;
 }
 
 /** The adapter as JuiS calls it: outside of what follows signals, and with a look at each answer. */
 export const server = {
     async list(model: ModelInfo, request: ListRequest): Promise<ListAnswer> {
         const answer = await untracked(() => operation("list", model)(model, request));
-        checkedRows("list", model, answer?.rows);
-        if (typeof answer.total !== "number" || Number.isNaN(answer.total)) {
-            throw new Error(`list of the adapter gave ${shown(answer.total)} as the total of ${model.name}, which is `
-                + "how many rows there are with those that are not in the answer");
+        const rows = checkedRows("list", model, answer?.rows);
+        const {total, next} = answer;
+        const isCounted = typeof total === "number" && !Number.isNaN(total);
+        if (total === undefined ? !("next" in answer) : !isCounted) {
+            throw new Error(`list of the adapter gave ${shown(total)} as the total of ${model.name}, which is how many rows `
+                + "there are with those that are not in the answer. If the server does not say, give `next`: where the next "
+                + "rows are, or undefined when there are no more");
+        }
+        if (next !== undefined && (typeof next !== "string" || next === "" || next === request.after)) {
+            throw new Error(`list of the adapter gave ${shown(next)} as \`next\` of ${model.name}, which is a text that finds `
+                + "the rows after these, and undefined when there are none");
         }
         if (request.aggregates.length > 0 && answer.aggregates?.length !== request.aggregates.length) {
             throw new Error(`list of the adapter was asked for ${request.aggregates.length} aggregates of ${model.name} `
                 + `and gave ${shown(answer.aggregates)}: it gives one for each, and undefined for what is not known`);
         }
-        return answer;
+        return {...answer, rows};
     },
 
     async get(model: ModelInfo, ids: readonly EntityId[]): Promise<readonly Row[]> {
@@ -237,8 +286,8 @@ export const server = {
         return checkedRow("create", model, await untracked(() => operation("create", model)(model, values, extras)));
     },
 
-    async change(model: ModelInfo, id: EntityId, changes: JsonObject, extras: SaveExtras): Promise<Row> {
-        return checkedId("change", model, id, await untracked(() => operation("change", model)(model, id, changes, extras)));
+    async change(model: ModelInfo, id: EntityId, changes: JsonObject, extras: SaveExtras, whole: () => JsonObject): Promise<Row> {
+        return checkedId("change", model, id, await untracked(() => operation("change", model)(model, id, changes, extras, whole)));
     },
 
     async delete(model: ModelInfo, id: EntityId): Promise<void> {

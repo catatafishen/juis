@@ -90,6 +90,9 @@ async function unlessMissing<T>(answer: Promise<T>): Promise<T | undefined> {
  * in `data`.
  */
 export const restAdapter: Adapter = {
+    // "empty" if the server leaves out the fields that have no value, instead of writing null for them
+    absentFields: "unsent",
+
     async list(model, {filter, orderBy, search, firstRow, maxRows, aggregates, extras}) {
         const {data, metadata} = await api.request<Listed>("GET", extras.path ?? model.path, {
             query: extras.query,

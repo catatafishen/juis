@@ -87,12 +87,13 @@ const send = async <Answer>(method: string, address: string): Promise<Answer> =>
 };
 
 const adapter: Adapter = {
-    async list(model, {filter, orderBy, search, firstRow, maxRows = 100, aggregates}) {
-        if (filter || search || firstRow || orderBy.length > 0 || aggregates.length > 0) {
+    absentFields: "unsent",
+    async list(model, {filter, orderBy, search, firstRow = 0, maxRows = 100, aggregates}) {
+        if (filter || search || orderBy.length > 0 || aggregates.length > 0) {
             throw new Error(`The server cannot narrow or sort a list of ${model.name} yet`);
         }
         const rows = await send<Row[]>("GET", model.path);
-        return {rows: rows.slice(0, maxRows), total: rows.length};
+        return {rows: rows.slice(firstRow, firstRow + maxRows), total: rows.length};
     },
     async get(model, ids) {
         return send<Row[]>("GET", `${model.path}?ids=${ids.map(encodeURIComponent).join()}`);
@@ -119,6 +120,7 @@ function unpaidBills(since: Date): Component {
     list.add(each(() => query.rows.value, bill =>
         h("li", () => `${bill.number}: ${bill.contact?.loaded?.name ?? "…"}`)));
     list.add(h("p", () => t("bills.count", {count: query.total.value})));
+    list.add(h("button", {type: "button", hidden: () => !query.hasMore.value, onclick: () => query.loadMore()}, "Show more"));
     return list;
 }
 

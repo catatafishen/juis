@@ -1,4 +1,4 @@
-import {batch, isTracking, misuse, signal} from "../core/signals.ts";
+import {batch, isTracking, misuse, signal, untracked} from "../core/signals.ts";
 import {loadFailed} from "./failures.ts";
 import type {AnyEntity, ListOptions, Page, ReadOnlyModel} from "./model.ts";
 
@@ -11,7 +11,10 @@ import type {AnyEntity, ListOptions, Page, ReadOnlyModel} from "./model.ts";
  */
 export class Query<T extends AnyEntity> {
     readonly rows = signal<readonly T[]>([]);
-    readonly total = signal(0);
+    /** How many rows there are with those that are not here. Undefined where the server does not count them. */
+    readonly total = signal<number | undefined>(0);
+    /** Whether there are rows after the ones that are here, which {@link loadMore} fetches. */
+    readonly hasMore = signal(false);
     readonly aggregates = signal<Page<T>["aggregates"]>(new Map());
     readonly loading = signal(false);
     /**
@@ -25,6 +28,13 @@ export class Query<T extends AnyEntity> {
     readonly #reloads = signal(0);
     #lastRequest = 0;
     #isFollowed = false;
+    /** What the rows are of, to tell a list that is fetched again from another one. */
+    #asked = "";
+    #more: Page<T>["more"];
+    /** How many rows are on the page or on their way to it, when more than the options ask for were loaded. */
+    #wanted: number | undefined;
+    #isLoadingMore = false;
+    #pageSize = 0;
 
     /**
      * `options` returns undefined while the list cannot be fetched yet. The query runs in an effect of the `owner`,
@@ -52,6 +62,7 @@ export class Query<T extends AnyEntity> {
         this.#reloads.track();
         // Also when nothing is asked for: an answer that is still on its way is to options that no longer hold
         const request = ++this.#lastRequest;
+        this.#isLoadingMore = false;
         if (!options) {
             this.loading.value = false;
             return;
@@ -60,18 +71,60 @@ export class Query<T extends AnyEntity> {
             // A sum is another one after a change to an entity too, which leaves the rows of a list as they are
             this.#model.writes.track();
         }
+        const {firstRow, maxRows} = options;
+        const asked = JSON.stringify([this.#model.$request(options), firstRow, maxRows]);
+        if (asked !== this.#asked) {
+            this.#asked = asked;
+            this.#wanted = undefined;
+        }
+        // What was loaded with loadMore() is fetched again too, and not taken away from whoever reads it
+        this.#take(request, this.#model.list({...options, maxRows: this.#wanted ?? maxRows}), page => {
+            this.rows.value = page.rows;
+            this.aggregates.value = page.aggregates;
+            this.isAnswered.value = true;
+            this.#pageSize = maxRows ?? (this.#wanted === undefined ? page.rows.length : this.#pageSize);
+        });
+    }
+
+    /**
+     * Fetches the rows after the ones that are here, and adds them: as many as `maxRows` of the options, or as the server
+     * gives at once. They stay when the list is fetched again, until the options are others. While they are on their way
+     * or when there are none, it does nothing, so a button can call it without asking first.
+     */
+    loadMore(): void {
+        const [more, rows] = [this.#more, this.rows.peek()];
+        if (!more || this.#isLoadingMore) {
+            return;
+        }
+        // Also for when the list is fetched again before the answer is here
+        this.#wanted = rows.length + this.#pageSize;
+        if (this.loading.peek()) {
+            // It is being fetched again already, by a request for fewer rows
+            untracked(() => this.fetch());
+        } else {
+            this.#take(++this.#lastRequest, more(this.#pageSize), page => {
+                this.rows.value = [...new Set([...rows, ...page.rows])];
+            });
+        }
+        this.#isLoadingMore = true;
+    }
+
+    /** Takes in the answer to a request, unless there has been another one since. */
+    #take(request: number, answer: Promise<Page<T>>, takeIn: (page: Page<T>) => void): void {
         const isLatest = () => request === this.#lastRequest;
         this.loading.value = true;
-        this.#model.list(options).then(page => isLatest() && batch(() => {
-            this.rows.value = page.rows;
+        answer.then(page => isLatest() && batch(() => {
+            this.#isLoadingMore = false;
+            this.#more = page.more;
+            this.hasMore.value = !!page.more;
             this.total.value = page.total;
-            this.aggregates.value = page.aggregates;
             this.error.value = undefined;
             this.loading.value = false;
-            this.isAnswered.value = true;
+            takeIn(page);
         }), (error: unknown) => {
             if (isLatest()) {
                 batch(() => {
+                    this.#isLoadingMore = false;
                     this.error.value = error;
                     this.loading.value = false;
                 });

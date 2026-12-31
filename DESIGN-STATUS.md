@@ -76,7 +76,9 @@ Documented as they are when the documentation is written.
   with `connect`, of six operations on models: `list`, `get`, `create`, `change`, `delete` and `upload`, of which one that
   only reads has the first two. Filters are a documented tree, values are written in one way, a missing entity is a row that is left
   out, and answers are checked where they come in. What only one server has, as reports and exports, is no operation: the
-  application asks for it itself. Options of an application are declared in `ListExtras` and `SaveExtras`. An adapter for a
+  application asks for it itself. A list says how it goes on by a count or by a cursor, and a
+  query loads more by either. The adapter has to say what a field that is not in a row means. Options of an application are
+  declared in `ListExtras` and `SaveExtras`. An adapter for a
   REST server is in `examples/rest`, to copy, and its tests are those of the data layer.
 - **Ready-made adapters** are for published standards only, each an entry point of its own. OData is the first, as it is the
   one that says how a filter is written. JSON:API leaves filters, pages and totals to each server, so an adapter for it

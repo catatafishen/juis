@@ -1,5 +1,5 @@
 import {batch, computed, isTracking, type Signal, signal, untracked} from "../core/signals.ts";
-import {type ModelField, type ModelInfo, needsOperation, NotFoundError, server} from "./adapter.ts";
+import {type ListRequest, type ModelField, type ModelInfo, needsOperation, NotFoundError, server} from "./adapter.ts";
 import type {ListExtras, SaveExtras} from "./extras.ts";
 import {loadFailed} from "./failures.ts";
 import {type Filter, infoOf} from "./filter.ts";
@@ -391,6 +391,11 @@ export interface Saving<T = unknown> {
     exclude(...fields: Field<T>[]): void;
 }
 
+/** The changes that a save sends of each entity, to be settled when they are saved, and in `json` as they are sent. */
+class Sent extends Map<EntityObject, Record<string, unknown>> {
+    readonly json = new Map<EntityObject, JsonObject>();
+}
+
 /**
  * The fields that a save is of, as a tree: under a field are the fields of the children it owns, or the keys of its
  * JSON. `all` is in for everything under it but what is excluded.
@@ -542,6 +547,8 @@ export class EntityObject implements Entity {
     $server: Record<string, unknown> = {};
     $changes: Record<string, unknown> = {};
     $files: Record<string, File> = {};
+    /** What the fields read as that the server has not sent. It is not known of them that they are empty. */
+    readonly $unsent: Record<string, unknown> = {};
     $isLoaded = false;
     /** The last save or delete of this entity or of its owner, while it is on its way. See {@link $inTurn}. */
     $writing: Promise<unknown> | undefined;
@@ -672,13 +679,13 @@ export class EntityObject implements Entity {
             .reduce((previous, [entity, its]) => previous.then(() => entity.$prepare(its)), Promise.resolve());
         const {$info} = this.$model;
         // What is changed while the request is on its way is not in it, and stays a change after it
-        const sent = new Map<EntityObject, Record<string, unknown>>();
+        const sent = new Sent();
         const values = this.$patch(scopes, sent);
         const files = Object.entries(this.$files)
             .filter(([name]) => scope.has(this.$model.findField(name)?.names ?? [name]));
         const row = this.isNew
             ? await server.create($info, values, extrasOf(options))
-            : await server.change($info, this.id, values, extrasOf(options));
+            : await server.change($info, this.id, values, extrasOf(options), () => this.$whole(sent));
         this.$model.$applySaved(this, row, sent);
         // One after another, as the server saves the entity with each file
         await files.reduce((previous, [name, file]) => previous
@@ -894,12 +901,9 @@ export class EntityObject implements Entity {
             || (field.owned && this.$ownedChildren(field).some(child => child.isNew || child.isDirty));
     }
 
-    /** The server leaves out a field that has no value, so it reads as the field's empty value, as its type says. */
+    /** A field that the server has not sent reads as the field's empty value, as its type says: the same one each time. */
     $serverValue(field: Field): unknown {
-        if (!(field.name in this.$server)) {
-            this.$server[field.name] = field.fromJson(null);
-        }
-        return this.$server[field.name];
+        return field.name in this.$server ? this.$server[field.name] : this.$unsent[field.name] ??= field.fromJson(null);
     }
 
     $write(field: Field, value: unknown): void {
@@ -927,7 +931,9 @@ export class EntityObject implements Entity {
                 return false;
             }
             const value = field.fromJson(json[field.name]!);
-            if (sameValue(this.$server[field.name], value, field.kind === "json")) {
+            const known = this.$serverValue(field);
+            if (sameValue(known, value, field.kind === "json")) {
+                this.$server[field.name] = known;
                 return false;
             }
             if (field.isMerged) {
@@ -964,7 +970,7 @@ export class EntityObject implements Entity {
      * What a save sends of the entity, within the scope that the save has for it: the changed fields, and the owned
      * children that are new or changed themselves. `sent` gets the changes that are in it, to be settled afterwards.
      */
-    $patch(scopes: ReadonlyMap<EntityObject, Scope>, sent: Map<EntityObject, Record<string, unknown>>): JsonObject {
+    $patch(scopes: ReadonlyMap<EntityObject, Scope>, sent: Sent): JsonObject {
         const scope = scopes.get(this) ?? new Scope(this.isNew);
         const patch: JsonObject = {};
         const settling: Record<string, unknown> = {};
@@ -979,12 +985,41 @@ export class EntityObject implements Entity {
                 }
             }
         }
+        sent.json.set(this, patch);
         return patch;
+    }
+
+    /** All that is known of the entity as it is once what was sent is saved, with all of what it owns. */
+    $whole(sent: Sent): JsonObject {
+        if (!this.isNew && !this.$isLoaded) {
+            throw new Error(`${this.$model.name} ${this.id} is not loaded, so all of it cannot be sent. Load it before `
+                + "what it belongs to is saved, with `await entity.loadIfNeeded()`");
+        }
+        const [settling, patch] = [sent.get(this) ?? {}, sent.json.get(this) ?? {}];
+        const whole: JsonObject = this.isNew ? {} : {id: this.id};
+        for (const field of this.$model.fieldList.slice(1)) {
+            const {name} = field;
+            // Of a new one, all that it has is sent
+            const saved = this.isNew ? undefined : this.$server[name];
+            if (field.owned) {
+                const value = name in settling ? settling[name] : name in patch ? this.$server[name] : saved;
+                if (value !== undefined) {
+                    whole[name] = Array.isArray(value) ? value.map((child: EntityObject) => child.$whole(sent))
+                        : (value as EntityObject | null)?.$whole(sent) ?? null;
+                }
+            } else if (name in patch) {
+                const part = patch[name]!;
+                whole[name] = field.isMerged && isJsonObject(part) && isJsonObject(saved) ? {...saved, ...part} : part;
+            } else if (saved !== undefined) {
+                whole[name] = field.toJson(saved);
+            }
+        }
+        return whole;
     }
 
     /** What a save sends of a field, of which `part` is what the save is of, or undefined when that is nothing. */
     $sentOf(field: Field, part: Scope, scopes: ReadonlyMap<EntityObject, Scope>,
-            sent: Map<EntityObject, Record<string, unknown>>): Json | undefined {
+            sent: Sent): Json | undefined {
         const isChange = field.name in this.$changes;
         const value = untracked(() => this.$read(field));
         if (field.owned) {
@@ -1007,7 +1042,7 @@ export class EntityObject implements Entity {
     }
 
     /** What stands for a child in the save of its owner: what is sent of it with its id, or only the id. */
-    $ownedJson(scopes: ReadonlyMap<EntityObject, Scope>, sent: Map<EntityObject, Record<string, unknown>>): Json {
+    $ownedJson(scopes: ReadonlyMap<EntityObject, Scope>, sent: Sent): Json {
         const patch = this.$patch(scopes, sent);
         if (this.isNew) {
             return patch;
@@ -1052,7 +1087,13 @@ export interface ListOptions<T = unknown> extends ListExtras {
 
 export interface Page<T> {
     rows: T[];
-    total: number;
+    /** How many rows there are with those that are not on the page. Undefined where the server does not count them. */
+    total: number | undefined;
+    /**
+     * Fetches the page after this one, of as many rows as this one was asked for unless another number is given. It is
+     * not there when there are no more rows. A {@link Query} does it with `loadMore()`.
+     */
+    more?: (maxRows?: number) => Promise<Page<T>>;
     /** What the server worked out of the aggregates that were asked for. It leaves a sum out of a very long list. */
     aggregates: ReadonlyMap<Aggregate<T>, number>;
 }
@@ -1497,31 +1538,64 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
         return takingIn(askedAt, () => batch(() => rows.map(row => this.ingest(row))));
     }
 
+    /** Asks the server for a list once. To keep one up to date, see {@link Query}. */
     async list(options: ListOptions<T> = {}): Promise<Page<T>> {
-        const {filter, orderBy = [], search, firstRow, maxRows, aggregates = [], ...extras} = options;
+        const {filter, firstRow, maxRows, aggregates = []} = options;
         if (filter?.isNone) {
             return {rows: [], total: 0, aggregates: new Map()};
         }
-        const askedAt = savesAnswered;
-        const answer = await server.list(this.$info, {
+        const from = firstRow === undefined ? {} : {firstRow};
+        return this.#page(this.$request(options), from, maxRows, aggregates);
+    }
+
+    /** What the adapter is asked for by the options, but for which part of the list it is. */
+    $request({filter, orderBy = [], search, firstRow: _firstRow, maxRows: _maxRows, aggregates: _aggregates, ...extras}: ListOptions<T>):
+        Omit<ListRequest, "aggregates"> {
+        return {
             ...filter?.condition && {filter: filter.condition},
             orderBy: orderBy.map(({field, descending}) => ({field: infoOf(field), descending})),
             ...search?.text && {
                 search: {text: search.text, fields: search.fields.map(infoOf), orderBy: (search.orderBy ?? []).map(infoOf)},
             },
-            ...firstRow !== undefined && {firstRow},
+            extras,
+        };
+    }
+
+    /** The rows from a place in the list on. A server that gives fewer at once than are wanted is asked for the rest. */
+    async #page(request: Omit<ListRequest, "aggregates">, from: Pick<ListRequest, "firstRow" | "after">, maxRows: number | undefined,
+        aggregates: readonly Aggregate<T>[]): Promise<Page<T>> {
+        const askedAt = savesAnswered;
+        const answer = await server.list(this.$info, {
+            ...request, ...from,
             ...maxRows !== undefined && {maxRows},
             aggregates: aggregates.map(({kind, field}) => ({kind, field: infoOf(field)})),
-            extras,
         });
-        return {
-            rows: takingIn(askedAt, () => batch(() => answer.rows.map(row => this.ingest(row)))),
-            total: answer.total,
+        const rows = takingIn(askedAt, () => batch(() => answer.rows.map(row => this.ingest(row))));
+        const {total, next} = answer;
+        const reached = (from.firstRow ?? 0) + rows.length;
+        // Where a list is only counted, an answer without rows is at its end, whatever the count says
+        const following = next !== undefined ? {after: next}
+            : !("next" in answer) && rows.length > 0 && reached < total! ? {firstRow: reached} : undefined;
+        const page: Page<T> = {
+            rows, total,
             aggregates: new Map(aggregates.flatMap((aggregate, index) => {
                 const result = answer.aggregates?.[index];
                 return result === undefined ? [] : [[aggregate, result] as const];
             })),
         };
+        if (!following) {
+            return page;
+        }
+        if (maxRows !== undefined && rows.length < maxRows) {
+            const rest = await this.#page(request, following, maxRows - rows.length, []);
+            // A row that moved down the list on the way is in both
+            const more = rest.more;
+            return {
+                ...page, total: rest.total ?? total, rows: [...new Set([...rows, ...rest.rows])],
+                ...more && {more: (wanted = maxRows) => more(wanted)},
+            };
+        }
+        return {...page, more: (wanted = maxRows) => this.#page(request, following, wanted, [])};
     }
 
     /** Fetches a referenced entity. The references asked for in the same tick are fetched in one request. */

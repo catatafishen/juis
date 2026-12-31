@@ -18,7 +18,7 @@ Until it is on npm, install the built package of a [release](https://github.com/
 its address:
 
 ```sh
-npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.11/juis-2.0.0-alpha.11.tgz
+npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.12/juis-2.0.0-alpha.12.tgz
 ```
 
 npm 12 fetches from an address outside the registry only where a project asks for it: put `allow-remote=root` in
@@ -225,6 +225,15 @@ function unpaidBills(since: Date): Component {
 }
 ```
 
+`loadMore()` adds the rows after those, as many as `maxRows`, and `hasMore` says whether there are any. What was loaded
+stays when the list is fetched again, until its options are others:
+
+```ts
+h("button", {type: "button", hidden: () => !query.hasMore.value, onclick: () => query.loadMore()}, "Show more")
+```
+
+`query.total` is undefined where the server does not count its rows, so ask `hasMore` and not the total.
+
 The rows are empty before the server has answered too, so a view that says that there is nothing asks for
 `query.isAnswered.value` first.
 
@@ -336,12 +345,13 @@ again and the format of an answer are all in there.
 import {type Adapter, connect, type Row} from "juis/data";
 
 const adapter: Adapter = {
-    async list(model, {filter, orderBy, search, firstRow, maxRows = 100, aggregates}) {
-        if (filter || search || firstRow || orderBy.length > 0 || aggregates.length > 0) {
+    absentFields: "unsent",
+    async list(model, {filter, orderBy, search, firstRow = 0, maxRows = 100, aggregates}) {
+        if (filter || search || orderBy.length > 0 || aggregates.length > 0) {
             throw new Error(`The server cannot narrow or sort a list of ${model.name} yet`);
         }
         const rows = await send<Row[]>("GET", model.path);
-        return {rows: rows.slice(0, maxRows), total: rows.length};
+        return {rows: rows.slice(firstRow, firstRow + maxRows), total: rows.length};
     },
     async get(model, ids) {
         return send<Row[]>("GET", `${model.path}?ids=${ids.map(encodeURIComponent).join()}`);
@@ -357,13 +367,21 @@ commands beside it. It is an example and cannot be imported.
 
 | Operation                             | What is asked of it                                                              |
 |---------------------------------------|----------------------------------------------------------------------------------|
-| `list(model, request)`                | `{rows, total, aggregates}`. `total` counts what is not in `rows` too. All of the request holds, and what cannot be done is an error: a filter that is left out would show the wrong rows |
+| `list(model, request)`                | `{rows, total, next, aggregates}`. All of the request holds, and what cannot be done is an error: a filter that is left out would show the wrong rows |
 | `get(model, ids)`                     | The rows with the ids, in any order. One that does not exist is left out, and is no error |
 | `create?(model, values, extras)`      | The new row, with its id                                                         |
-| `change?(model, id, changes, extras)` | Changes what is in `changes` and nothing else, and gives the whole row as it is afterwards |
+| `change?(model, id, changes, extras, whole)` | Changes what is in `changes` and nothing else, and gives the whole row as it is afterwards |
 | `delete?(model, id)`                  | Done when the entity is gone, also if it was already                             |
 | `upload?(model, id, field, file)`     | Keeps the file that was chosen for the field, and gives the row as it is afterwards |
 
+- **How a list goes on** is said by `total`, how many rows there are in all, or by `next`, a text that finds the rows after
+  these, as a cursor. An adapter that gives `next` gets it back in `request.after`, and gives undefined for it at the end;
+  one that only gives `total` gets a `request.firstRow`. A server that gives fewer rows than `maxRows` at once is asked on,
+  so an adapter need not.
+- **`absentFields`** says what it means that a row lacks a field: `"empty"` if the server leaves out what has no value, or
+  `"unsent"` if it writes null for that. There is no default, as the wrong one shows values that are gone.
+- **`whole()`** gives all that is known of the entity with this save in it, and all that it owns in full, for a server that
+  replaces: a `PUT`, or a list in a JSON Merge Patch.
 - **The last four are for a `Model`.** An application that only reads leaves them out.
 - **`model`** has the `name`, the `path` it was declared with, which JuiS makes nothing of, and the `fields`.
 - **Values are written in one way**, in both directions: a `date` as `"2026-12-31"`, a `timestamp` as ISO 8601, a

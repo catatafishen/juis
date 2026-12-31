@@ -86,6 +86,8 @@ const withIds = (values: Record<string, Json>): Row => ({
 }) as Row;
 
 const inMemory: Required<Adapter> = {
+    absentFields: "unsent",
+
     async list(model, {filter, firstRow = 0, maxRows = Infinity, aggregates}) {
         calls.push(`list ${model.name}`);
         const rows = [...tableOf(model.name).values()].filter(row => !filter || fits(row, filter));

@@ -312,6 +312,9 @@ export function odata({url, version, keys = "parentheses", references = "expande
     const isWhole = (model: ModelInfo): boolean => version !== "4.0" || inPlace || referencesOf(model).length === 0;
 
     return {
+        // A property without a value is written as null, and one that is not there was not asked for
+        absentFields: "unsent",
+
         async list(model, {filter, orderBy, search, firstRow, maxRows, aggregates, extras}) {
             const {path = model.path, query = {}, ...others} = extras;
             refuseOthers(others);
