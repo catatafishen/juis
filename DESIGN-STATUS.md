@@ -50,6 +50,10 @@ Documented as they are when the documentation is written.
   `Model.action(name)` and no method of the entity, whose names are those of its fields. It answers with the entity, or
   with one of another model, and never with plain data. The documentation names the design to avoid, as its own words
   about "commands" once led to it: only read-only models, and an endpoint for each thing that can be done.
+- **A save that fails**: `save()` keeps what was changed, and `saveChange(it => …)` takes back what its function set. It is
+  the caller that knows which is meant, a form or a decision at once, and neither the model nor the adapter, so it is no
+  setting of those. It is no option of `save` either: that would need `only` to be right as well. A function and not an
+  object of values, so that it covers what is owned and the compiler sees a `readonly` field.
 - **What changed on the server**: `Model.changed(names)` is the one way to say it, by a push or a poll. A name that no
   model has is no error, as servers have more than a frontend shows.
 - **Presentation**: `present(Model, …)` is the one place where a model says how it is shown.

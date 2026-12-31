@@ -256,17 +256,12 @@ export async function printed(contact: Contact): Promise<void> {
     const job = await PrintJob.create({document: "menu.pdf", copies: 2}).save();
     job.copies = 3;
     await job.save();
+    await job.saveChange(it => it.copies = 1);
     await moveUp(job);
     await handOver(job, {to: contact});
     await job.delete();
 }
 
-export async function setCopies(job: PrintJob, copies: number): Promise<void> {
-    job.copies = copies;
-    try {
-        await job.save();
-    } catch (error) {
-        job.revert();
-        throw error;
-    }
-}
+const shown = (error: unknown) => console.error(error);
+export const threeCopies = (job: PrintJob) =>
+    h("button", {type: "button", onclick: () => job.saveChange(it => it.copies = 3).catch(shown)}, "Three copies");

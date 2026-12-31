@@ -382,6 +382,18 @@ export interface Entity<Id extends EntityId = number> extends ReadOnlyEntity<Id>
     save(options?: SaveOptions<this>): Promise<this>;
 
     /**
+     * Makes a change and saves it, or takes it back: for what the user decides at once, with a button, a switch or by
+     * dragging, `ticket.saveChange(it => it.status = done)`. What a form gathers is saved with {@link save}, which keeps
+     * it when the server refuses, so that nobody has to type it again.
+     *
+     * The function sets fields of this entity and of what it owns, and changes its lists. It cannot be `async`. Exactly
+     * what it sets is sent, whatever else is not saved, but a list that is sent goes as it is. It shows at once. When the
+     * save fails, that alone is as it was before, unless it has been set again since, the entity is fetched again, as the
+     * server may have saved it when no answer came, and the error is thrown.
+     */
+    saveChange(make: (entity: this) => void, options?: Omit<SaveOptions<this>, "only">): Promise<this>;
+
+    /**
      * Chooses a file for a field that the server keeps a file in, and has the address of: it is sent after the
      * fields with the next save, and the field then has the address of the new file. Null drops the chosen file.
      */
@@ -439,6 +451,155 @@ export interface Saving<T = unknown> {
 /** The changes that a save sends of each entity, to be settled when they are saved, and in `json` as they are sent. */
 class Sent extends Map<EntityObject, Record<string, unknown>> {
     readonly json = new Map<EntityObject, JsonObject>();
+}
+
+/** What is changed of a field, or of one key of a merged JSON field: what it was set to, or that nothing was. */
+interface State {
+    readonly isSet: boolean;
+    readonly value: unknown;
+}
+
+/** One value that {@link EntityObject.saveChange} sets, with what there was before it. */
+interface Step {
+    readonly entity: EntityObject;
+    readonly field: Field;
+    readonly key: string | undefined;
+    before: State;
+    readonly after: State;
+}
+
+/** The fields that are set while the function of a {@link EntityObject.saveChange} runs, as they were before. */
+let recorded: Map<EntityObject, Map<Field, State>> | undefined;
+
+/** What one {@link EntityObject.saveChange} sets, to be sent and, if that fails, to be taken back. */
+class Change {
+    readonly #steps: Step[] = [];
+
+    /** Runs the function, and notes what it sets. */
+    static of(entity: EntityObject, make: (entity: never) => unknown): Change {
+        const name = `${entity.$model.name}.saveChange(...)`;
+        if (recorded) {
+            throw new Error(`${name} was called inside the function of another one. Make the changes of both in one`);
+        }
+        const change = new Change();
+        const owned = new Set(entity.$withOwned());
+        const set = new Map<EntityObject, Map<Field, State>>();
+        recorded = set;
+        let failure: unknown;
+        let isFailed = false;
+        try {
+            const result = batch(() => make(entity as never));
+            if (result instanceof Promise) {
+                result.catch(() => undefined);
+                throw new Error(`The function given to ${name} is async, and what it sets after an await would not be saved. `
+                    + "Wait for what is needed before the call");
+            }
+        } catch (error) {
+            [isFailed, failure] = [true, error];
+        } finally {
+            recorded = undefined;
+        }
+        set.forEach((fields, changed) => fields.forEach((before, field) => change.#note(changed, field, before)));
+        entity.$withOwned().forEach(one => owned.add(one));
+        const other = [...set.keys()].find(one => !owned.has(one));
+        if (other && !isFailed) {
+            [isFailed, failure] = [true, new Error(`The function given to ${name} set a field of ${other.$model.name} ${other.id}, which `
+                + `${entity.$model.name} ${entity.id} does not own, so it would not be saved with it. Save that one on its own`)];
+        }
+        if (isFailed) {
+            change.takeBack();
+            throw failure;
+        }
+        return change;
+    }
+
+    #note(entity: EntityObject, field: Field, before: State): void {
+        const after = entity.$stateOf(field);
+        const keys = field.isMerged && isJsonObject(before.value) && isJsonObject(after.value)
+            ? Object.keys(changedKeys(after.value, before.value) ?? {}) : [undefined];
+        keys.forEach(key => {
+            const step = {
+                entity, field, key, after: key === undefined ? after : entity.$stateOf(field, key),
+                before: key === undefined ? before : {
+                    isSet: before.isSet && !sameValue((before.value as JsonObject)[key], (entity.$server[field.name] as JsonObject | null)?.[key], true),
+                    value: (before.value as JsonObject)[key],
+                },
+            };
+            this.#steps.push(step);
+            entity.$steps.push(step);
+        });
+    }
+
+    /** What to send of `sender`, which is the entity or what owns it. */
+    scopesFrom(sender: EntityObject): Map<EntityObject, Scope> {
+        const scopes = new Map<EntityObject, Scope>();
+        const visit = (entity: EntityObject): boolean => {
+            const own = this.#steps.filter(step => step.entity === entity);
+            if (entity.isNew) {
+                return own.length > 0;
+            }
+            const scope = new Scope(false);
+            own.forEach(({field, key}) => scope.add(key === undefined ? [field.name] : [field.name, key]));
+            const owning = entity.$model.fieldList.filter(field => field.owned);
+            owning.filter(field => entity.$ownedChildren(field).map(visit).includes(true)).forEach(field => scope.add([field.name]));
+            // A list is sent with all that is new in it
+            owning.filter(field => scope.of(field.name)).flatMap(field => entity.$ownedChildren(field))
+                .filter(child => child.isNew).forEach(child => child.$scopes(new Scope(true), scopes));
+            const isPart = own.length > 0 || owning.some(field => scope.of(field.name));
+            if (isPart || entity === sender) {
+                scopes.set(entity, scope);
+            }
+            return isPart;
+        };
+        visit(sender);
+        return scopes;
+    }
+
+    /** Runs the hooks, and notes what they set, which belongs to the change. */
+    async withHooks(entities: readonly EntityObject[], prepare: () => Promise<unknown>): Promise<void> {
+        const before = entities.map(entity => new Map(entity.$model.fieldList.map(field => [field, entity.$stateOf(field)])));
+        try {
+            await prepare();
+        } finally {
+            entities.forEach((entity, index) => before[index]!.forEach((state, field) => {
+                const now = entity.$stateOf(field);
+                if (!(now.isSet === state.isSet && Object.is(now.value, state.value))
+                    && !this.#steps.some(step => step.entity === entity && step.field === field)) {
+                    this.#note(entity, field, state);
+                }
+            }));
+        }
+    }
+
+    /** The server has it: what was there before is of no more use to those that came after. */
+    settle(): void {
+        this.#end(next => next.before = {isSet: false, value: undefined});
+    }
+
+    /** Puts back what is still as it was set here. */
+    takeBack(): void {
+        batch(() => this.#end((next, step) => next.before = step.before, step => {
+            if (sameValue(step.entity.$stateOf(step.field, step.key).value, step.after.value, step.field.kind === "json")) {
+                step.entity.$putBack(step.field, step.key, step.before);
+            }
+        }));
+    }
+
+    /** A later change of the same value was made on top of this one, so what this one leaves is what that one found. */
+    #end(before: (next: Step, step: Step) => void, last: (step: Step) => void = () => undefined): void {
+        this.#steps.forEach(step => {
+            const {$steps} = step.entity;
+            const index = $steps.indexOf(step);
+            const next = $steps.slice(index + 1).find(({field, key}) => field === step.field && key === step.key);
+            $steps.splice(index, 1);
+            if (next) {
+                before(next, step);
+            } else {
+                last(step);
+            }
+        });
+        this.#steps.length = 0;
+    }
 }
 
 /**
@@ -594,6 +755,10 @@ export class EntityObject implements Entity {
     $files: Record<string, File> = {};
     /** What the fields read as that the server has not sent. It is not known of them that they are empty. */
     readonly $unsent: Record<string, unknown> = {};
+    /** What each {@link saveChange} set that is not answered yet, in the order they were made. */
+    readonly $steps: Step[] = [];
+    /** What is on its way to the server. A change back to the value that is known is a change until that is answered. */
+    $sending: Record<string, unknown> | undefined;
     $isLoaded = false;
     /** The last save or delete of this entity or of its owner, while it is on its way. See {@link $inTurn}. */
     $writing: Promise<unknown> | undefined;
@@ -684,6 +849,83 @@ export class EntityObject implements Entity {
         });
     }
 
+    async saveChange(make: (entity: this) => void, options: Omit<SaveOptions<this>, "only"> = {}): Promise<this> {
+        this.$refuseReadOnly("changed");
+        const sender = (options.throughOwner ?? this) as EntityObject;
+        [sender, this].forEach(entity => {
+            if (entity.isNew || entity.$isDeleted) {
+                throw new Error(`${entity.$model.name} ${entity.id} ${entity.isNew
+                    ? "is new, and saveChange(...) is for what the server has. Set its fields, or give them to create({…}), and call save()"
+                    : "has been deleted, so it cannot be changed"}`);
+            }
+        });
+        if (!sender.$withOwned().includes(this)) {
+            throw new Error(`${this.$model.name} ${this.id} is not saved through ${sender.$model.name} ${sender.id}, which does not own it`);
+        }
+        const change = Change.of(this, make);
+        // Taken back within its turn, so that the next one finds it so
+        await sender.$inTurn(async () => {
+            let isAsked = false;
+            try {
+                if (sender.$isDeleted || this.$isDeleted) {
+                    throw new Error(`${this.$model.name} ${this.id} has been deleted, so it cannot be changed`);
+                }
+                await sender.$send(options, this, {change, asked: () => isAsked = true});
+            } catch (error) {
+                change.takeBack();
+                if (isAsked) {
+                    // The user is told of the error already, and may have no connection
+                    sender.$model.$refresh(sender.id).catch(() => undefined);
+                }
+                throw error;
+            }
+        });
+        return this;
+    }
+
+    $stateOf(field: Field, key?: string): State {
+        const {name} = field;
+        const isSet = name in this.$changes;
+        const saved = this.$serverValue(field);
+        const value = isSet ? this.$changes[name] : saved;
+        if (key === undefined) {
+            return {isSet, value};
+        }
+        const [now, then] = [value, saved].map(whole => (whole as JsonObject | null)?.[key]);
+        return {isSet: isSet && !sameValue(now, then, true), value: now};
+    }
+
+    /** Has a field, or a key of it, changed as it was, or not at all. */
+    $putBack(field: Field, key: string | undefined, {isSet, value}: State): void {
+        const {name} = field;
+        const saved = this.$serverValue(field);
+        let whole = isSet ? value : saved;
+        if (key !== undefined) {
+            const {[key]: _dropped, ...others} = this.$stateOf(field).value as JsonObject;
+            const one = isSet ? value : (saved as JsonObject | null)?.[key];
+            whole = one === undefined ? others : {...others, [key]: one as Json};
+        }
+        if (sameValue(whole, saved, field.kind === "json")) {
+            delete this.$changes[name];
+        } else {
+            this.$changes[name] = whole;
+        }
+        this.$changed([name]);
+    }
+
+    /** What was sent is answered: a change to what the server has by now is none. */
+    $sent(): void {
+        const names = Object.keys(this.$sending ?? {});
+        this.$sending = undefined;
+        const fields = this.$model.fields as Record<string, Field>;
+        const same = names.filter(name => name in this.$changes
+            && sameValue(this.$changes[name], this.$server[name], fields[name]?.kind === "json"));
+        same.forEach(name => delete this.$changes[name]);
+        if (same.length > 0) {
+            this.$changed(same);
+        }
+    }
+
     /** The types have none of what writes to such an entity, so this is for a cast that got past them. */
     $refuseReadOnly(what: string): void {
         if (this.$model.isReadOnly) {
@@ -761,6 +1003,10 @@ export class EntityObject implements Entity {
      * wait for it.
      */
     $inTurn<Result>(write: () => Promise<Result>, afterOthers: () => Promise<Result> = write): Promise<Result> {
+        if (recorded) {
+            throw new Error("Something was saved, deleted or done inside the function given to saveChange(...), which only sets "
+                + "fields: they are saved when it is done");
+        }
         const written = this.$withOwned();
         const before = [...new Set(written.flatMap(entity => entity.$writing ?? []))];
         const writing: Promise<Result> = (before.length > 0 ? Promise.allSettled(before).then(afterOthers) : write())
@@ -771,30 +1017,42 @@ export class EntityObject implements Entity {
     }
 
     /** Sends the save of `saved`, which is this entity or one that it owns. A new owner is sent whole. */
-    async $send(options: SaveOptions, saved: EntityObject = this): Promise<this> {
-        const {only} = options;
-        const fields = only?.map(entry => entry instanceof Field ? entry : entry.field);
-        const scopes = this.isNew ? this.$scopes(new Scope(true)) : saved.$scopes(new Scope(!fields || saved.isNew, fields));
+    async $send(options: SaveOptions, saved: EntityObject = this, only?: { change: Change; asked: () => void }): Promise<this> {
+        const fields = options.only?.map(entry => entry instanceof Field ? entry : entry.field);
+        const scopes = only ? only.change.scopesFrom(this) : this.isNew ? this.$scopes(new Scope(true)) : saved.$scopes(new Scope(!fields || saved.isNew, fields));
         if (!scopes.has(this) && !this.$leadTo(saved, scopes)) {
             throw new Error(`${saved.$model.name} ${saved.id} is not saved through ${this.$model.name} ${this.id}, `
                 + "which does not own it");
         }
         const scope = scopes.get(this)!;
         // One after another, as a hook may wait for something
-        await [...scopes]
+        const prepare = () => [...scopes]
             .filter(([entity]) => entity === this || entity.isNew || untracked(() => entity.isDirty))
             .reduce((previous, [entity, its]) => previous.then(() => entity.$prepare(its)), Promise.resolve());
+        await (only ? only.change.withHooks([...scopes.keys()], prepare) : prepare());
         const {$info} = this.$model;
         // What is changed while the request is on its way is not in it, and stays a change after it
         const sent = new Sent();
         const values = this.$patch(scopes, sent);
-        const files = Object.entries(this.$files)
+        if (only && Object.keys(values).length === 0 && !Object.values(extrasOf(options)).some(extra => extra !== undefined)) {
+            // It was set to what the server has, or something else has been set and sent since
+            only.change.settle();
+            return this;
+        }
+        only?.asked();
+        const files = only ? [] : Object.entries(this.$files)
             .filter(([name]) => scope.has(this.$model.findField(name)?.names ?? [name]));
         const wasNew = this.isNew;
-        const row = wasNew
-            ? await server.create($info, values, extrasOf(options))
-            : await server.change($info, this.id, values, extrasOf(options), () => this.$whole(sent));
-        this.$model.$applySaved(this, row, sent);
+        sent.forEach((sending, entity) => entity.$sending = sending);
+        try {
+            const row = wasNew
+                ? await server.create($info, values, extrasOf(options))
+                : await server.change($info, this.id, values, extrasOf(options), () => this.$whole(sent));
+            this.$model.$applySaved(this, row, sent);
+        } finally {
+            batch(() => sent.forEach((_sending, entity) => entity.$sent()));
+        }
+        only?.change.settle();
         try {
             // One after another, as the server saves the entity with each file
             await files.reduce((previous, [name, file]) => previous
@@ -875,6 +1133,9 @@ export class EntityObject implements Entity {
     chooseFile(field: Field<this, string | null>, file: File | null): void {
         this.$refuseReadOnly("changed");
         this.$refuseLimited(field as unknown as Field);
+        if (recorded) {
+            throw new Error(`A file of ${this.$model.name} is chosen and then saved with save(), not in saveChange(...)`);
+        }
         if (file) {
             needsOperation("upload", this.$model.$info);
             this.$files[field.name] = file;
@@ -1012,12 +1273,19 @@ export class EntityObject implements Entity {
     $write(field: Field, value: unknown): void {
         this.$refuseReadOnly("changed");
         this.$refuseLimited(field);
+        if (recorded) {
+            const fields = recorded.get(this) ?? new Map<Field, State>();
+            recorded.set(this, fields);
+            if (!fields.has(field)) {
+                fields.set(field, this.$stateOf(field));
+            }
+        }
         const isChange = field.name in this.$changes;
         const isJson = field.kind === "json";
         if (sameValue(value, isChange ? this.$changes[field.name] : this.$serverValue(field), isJson)) {
             return;
         }
-        if (sameValue(value, this.$serverValue(field), isJson)) {
+        if (sameValue(value, this.$serverValue(field), isJson) && !(field.name in (this.$sending ?? {}))) {
             delete this.$changes[field.name];
         } else {
             this.$changes[field.name] = value;
@@ -1465,6 +1733,8 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
     #loading: { ids: Set<EntityId>; done: Promise<void> } | undefined;
     #info: ModelInfo | undefined;
     readonly #asked = new Map<EntityId, Promise<void>>();
+    /** Those that were asked for as references, and that the server did not have then. */
+    readonly #missing = new Set<EntityId>();
 
     /**
      * The fields are those of the entity: one that is missing, unknown or of another kind than its type is a compile
@@ -1760,6 +2030,12 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
         if (unknown.length === 0) {
             return listed;
         }
+        // The server has said once of some that there is none, and now that they are in the list
+        const missing = unknown.filter(entity => this.#missing.has(entity.id));
+        missing.forEach(entity => {
+            this.#missing.delete(entity.id);
+            this.#asked.delete(entity.id);
+        });
         await Promise.all(unknown.map(entity => this.$fetchWithOthers(entity)));
         return listed.filter(entity => (entity as unknown as EntityObject).$isLoaded);
     }
@@ -1781,7 +2057,7 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
                     ids.forEach(id => this.#asked.delete(id));
                     throw error;
                 }
-                [...ids].filter(id => this.#entities.get(id)?.$isLoaded).forEach(id => this.#asked.delete(id));
+                ids.forEach(id => this.#entities.get(id)?.$isLoaded ? this.#asked.delete(id) : this.#missing.add(id));
             });
             this.#loading = {ids, done};
         }

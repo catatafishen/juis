@@ -86,6 +86,10 @@ sources under `node_modules/juis/src` are documented and are the reference.
     entity is made `setOnCreate("…")`, both `readonly` in the interface. Do not make a `ReadOnlyModel` with an endpoint for
     each command beside it. Before you write a second request of your own that writes, read "What the user does goes
     through the models too" in the README.
+20. **A form uses `save()`, and a single decision uses `saveChange(it => …)`**, as that of a button, a switch or a drag. A
+    `save()` that fails leaves what was typed as a change. A `saveChange` that fails takes back what it set, and only that.
+    Do not write `try { … save() } catch { … revert() }`, and do not set a field and call `save()` in a click handler: a
+    value that was refused would stay. The function is not `async` and sets only the entity and what it owns.
 
 ## When JuiS throws
 
@@ -104,6 +108,7 @@ sources under `node_modules/juis/src` are documented and are the reference.
 | … is a ReadOnlyModel, so … cannot be saved       | Rule 19: a `Model` of an `Entity`, or an action                            |
 | … is declared with readOnly(…)                   | Rule 19: only the server sets it. If the user decides it, declare it without |
 | … is declared with setOnCreate(…)                | Give it to `create({…})`. Another value is another entity                  |
+| the function given to saveChange(…) is async, or set a field of what is not owned | Rule 20: load first, and save the other entity on its own |
 | the server sent a … without an id                | Give each row an id that is the same in the next answer                    |
 | … is based on something that is no model yet     | Declare the models in `basedOn` before it                                  |
 | the view of … has to be {title, content}         | Rule 16                                                                    |
@@ -216,23 +221,20 @@ const handOver = PrintJob.action<{ to: Ref<Contact> }>("hand-over");
 const job = await PrintJob.create({document: "menu.pdf", copies: 2}).save();
 job.copies = 3;
 await job.save();
+await job.saveChange(it => it.copies = 1);
 await moveUp(job);
 await handOver(job, {to: contact});
 await job.delete();
 ```
 
-A button that sets a value and saves it at once, where a refusal must not leave the value behind:
+A button, a switch or a drag that decides something at once. When it cannot be saved, it is taken back:
 
 ```ts
-async function setCopies(job: PrintJob, copies: number): Promise<void> {
-    job.copies = copies;
-    try {
-        await job.save();
-    } catch (error) {
-        job.revert();
-        throw error;
-    }
-}
+h("button", {type: "button", onclick: () => job.saveChange(it => it.copies = 3).catch(shown)}, "Three copies");
+await bill.saveChange(it => {
+    it.paid = true;
+    it.items.forEach(item => item.locked = true);
+});
 ```
 
 A button that saves and shows what went wrong:

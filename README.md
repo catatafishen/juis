@@ -18,7 +18,7 @@ Until it is on npm, install the built package of a [release](https://github.com/
 its address:
 
 ```sh
-npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.14/juis-2.0.0-alpha.14.tgz
+npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.15/juis-2.0.0-alpha.15.tgz
 ```
 
 npm 12 fetches from an address outside the registry only where a project asks for it: put `allow-remote=root` in
@@ -345,7 +345,8 @@ something in return, or changes ten other entities with it. That is no reason fo
 | What the user does                                   | How it is written                                 |
 |------------------------------------------------------|---------------------------------------------------|
 | Makes something: orders, sends, proposes, signs, queues | `Order.create({…}).save()`                     |
-| Decides a value: a price, a setting, an answer       | set the field, then `save()`                      |
+| Fills in a form                                      | set the fields, then `save()`                     |
+| Decides something at once: a button, a switch, a drag | `entity.saveChange(it => it.status = done)`      |
 | Takes something back: cancels, withdraws, leaves     | `entity.delete()`, also if the server keeps a row |
 | Does something to an entity that sets no value: moves it up, sends it, pays it | an **action** of its model |
 | Asks a question that nobody else will ask, or signs in | a request of the application, which is rare     |
@@ -373,11 +374,17 @@ const handOver = PrintJob.action<{ to: Ref<Contact> }>("hand-over");
 const job = await PrintJob.create({document: "menu.pdf", copies: 2}).save();
 job.copies = 3;
 await job.save();
+await job.saveChange(it => it.copies = 1);
 await moveUp(job);
 await handOver(job, {to: contact});
 await job.delete();
 ```
 
+- **When a save fails** is where the two differ. After `save()`, what was typed stays as a change, so that nobody has to
+  type it again. `saveChange` takes back what its function set, and only that: what a form has changed in the same entity
+  is neither sent nor lost, and what has been set again since stays. The error is thrown by both. The function can set
+  several fields, those of what the entity owns too, and change its lists. It is not `async`, and what it sets of another
+  entity is an error. The entity is then fetched again, as the server may have saved it when no answer came.
 - **`readOnly(…)`** is a field that only the server sets. It is `readonly` in the interface, and the two have to agree.
   Setting it does not compile, and throws where the compiler does not see it. That the server decides nearly every field
   is no reason for a `ReadOnlyModel`: one field that the user decides, or that a user makes or deletes one, is a `Model`.
