@@ -4,7 +4,7 @@
  */
 import {Action, computed, eventType, onMisuse, once, signal} from "../../src/core.ts";
 import {
-    Component, currentPath, each, h, keyed, lazyRoute, link, route, type RouteContext, router, startRouting,
+    Component, each, h, isAt, keyed, lazyRoute, link, route, type RouteContext, type RoutedView, router, startRouting,
 } from "../../src/ui.ts";
 import {
     api, asc, type Entity, eq, every, ge, loadAndRead, Model, onLoadFailure, Query, type ReadOnlyEntity, ReadOnlyModel, type Ref,
@@ -21,7 +21,7 @@ const counter = h("div",
 
 Component.mount(counter, document.body);
 
-interface Contact extends Entity {
+export interface Contact extends Entity {
     name: string | null;
 }
 
@@ -32,7 +32,7 @@ interface Bill extends Entity {
     contact: Ref<Contact> | null;
 }
 
-const Contact = new Model<Contact>("Contact", "contacts", {name: "string"});
+export const Contact = new Model<Contact>("Contact", "contacts", {name: "string"});
 const Bill = new Model<Bill>("Bill", "bills", {
     number: "number",
     date: "date",
@@ -148,12 +148,15 @@ function billView(bill: Bill): Component {
     return view;
 }
 
-function billPage({params}: RouteContext<"/bills/:id">): Component {
+function billPage({params}: RouteContext<"/bills/:id">): RoutedView {
     const page = h("section");
     const bill = Bill.follow(() => Number(params.id), page);
     page.add(keyed(() => bill.value, loaded => loaded ? billView(loaded)
         : h("p", () => bill.loading.value ? "Loading…" : "There is no such bill.")));
-    return page;
+    return {
+        title: () => bill.value ? `Bill ${bill.value.number}` : bill.loading.value ? undefined : "No such bill",
+        content: page,
+    };
 }
 
 export function contacts(): Component {
@@ -180,18 +183,23 @@ export function contactForm(contact: Contact): Component {
 }
 
 startRouting();
+const pages = router([
+    route("/", () => ({title: null, content: h("h1", "Home")})),
+    route("/bills", () => ({title: "Bills", content: unpaidBills(new Date(2026, 0, 1))})),
+    route("/bills/:id", billPage),
+    lazyRoute("/customers/:id/*", () => import("./customer.ts")),
+], {
+    name: "Billing",
+    notFound: path => ({title: "Not found", content: h("p", `Nothing at ${path}`)}),
+    loading: () => h("p", "Loading…"),
+    error: () => ({title: "Not loaded", content: h("p", "The page could not be loaded")}),
+});
 const app = h("main",
-    h("nav", link("/", "Home"), link("/bills", "Bills")),
-    router([
-        route("/", () => h("h1", "Home")),
-        route("/bills", () => unpaidBills(new Date(2026, 0, 1))),
-        route("/bills/:id", billPage),
-        lazyRoute("/settings/*", () => import("./settings.ts")),
-    ], () => currentPath.value, {
-        notFound: path => h("p", `Nothing at ${path}`),
-        loading: () => h("p", "Loading…"),
-        error: () => h("p", "The page could not be loaded"),
-    }));
+    h("nav",
+        link("/", {"aria-current": () => isAt("/") ? "page" : null}, "Home"),
+        link("/bills", {"aria-current": () => isAt("/bills/*") ? "page" : null}, "Bills"),
+        h("span", () => pages.paramsOf("/customers/:id/*")?.id ?? "")),
+    pages);
 Component.mount(app, document.body);
 app.on(billOpened, bill => console.log(bill));
 

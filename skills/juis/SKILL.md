@@ -62,6 +62,14 @@ sources under `node_modules/juis/src` are documented and are the reference.
 15. **Choose by how long it is needed**: a list that is shown is a `Query`, one entity that is shown is
     `Model.follow(() => id, owner)`, and `await Model.fetch(id)` is for code that runs once, as a click. Do not put the
     answer of `fetch` in a signal: it would not follow the id or the server.
+16. **A routed view is `{title, content}`.** The title is this view's own part only: the routers add those of the outer
+    views and the name of the application. `null` adds nothing, and a function that gives `undefined` means "not known
+    yet", so give it a text when there is no such entity. Never set `document.title`, and never move the focus after a
+    navigation: the router does both. Give each view an `h1`, which is what gets the focus.
+17. **One router for each view, and a nested one takes the context**: `router(routes, context)`. What is beside or
+    outside of the router follows the address and never the view: `isAt("/bills/*")` for the current item of a menu,
+    `pages.paramsOf("/customers/:id/*")?.id` for a parameter, `context.rest()` inside a view. Do not compare
+    `currentPath.value` with `startsWith`.
 
 ## When JuiS throws
 
@@ -80,6 +88,10 @@ sources under `node_modules/juis/src` are documented and are the reference.
 | … is a ReadOnlyModel, so … cannot be saved       | Send the command that changes it, or declare a `Model` of an `Entity`      |
 | the server sent a … without an id                | Give each row an id that is the same in the next answer                    |
 | … is based on something that is no model yet     | Declare the models in `basedOn` before it                                  |
+| the view of … has to be {title, content}         | Rule 16                                                                    |
+| two routers are shown for …                      | Rule 17: `router(routes, context)` in a view; what is beside it is no router |
+| a router takes the context that the view was given | Rule 17: hand on `context` itself, from a route whose pattern ends in `/*` |
+| `isAt(…)` has a parameter                        | Rule 17: `pages.paramsOf(pattern)`                                         |
 | an entity is not loaded, and `loaded` was read   | The code runs once: `await ref.loadIfNeeded()` or `await loadAndRead(…)`   |
 
 ## Recipes
@@ -88,12 +100,15 @@ A page of the entity of its address. It is fetched again when it may have change
 another id, and it is undefined with `loading` false when there is none:
 
 ```ts
-export default function billPage({params}: RouteContext<"/bills/:id">): Component {
+export default function billPage({params}: RouteContext<"/bills/:id">): RoutedView {
     const page = h("section");
     const bill = Bill.follow(() => Number(params.id), page);
     page.add(keyed(() => bill.value, loaded => loaded ? billView(loaded)
         : h("p", () => bill.loading.value ? "Loading…" : "There is no such bill.")));
-    return page;
+    return {
+        title: () => bill.value ? `Bill ${bill.value.number}` : bill.loading.value ? undefined : "No such bill",
+        content: page,
+    };
 }
 ```
 

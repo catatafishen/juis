@@ -1,5 +1,5 @@
-import {batch, building, computed, type Reactive, read, type Signal, signal, untracked} from "../core/signals.ts";
-import {type Child, type Component, h, keptByCaller, type Props} from "./component.ts";
+import {batch, building, computed, misuse, once, type Reactive, read, signal, untracked} from "../core/signals.ts";
+import {type Child, Component, h, keptByCaller, type Props} from "./component.ts";
 
 /** The path the application shows, without the prefix it is served under. */
 export const currentPath = signal("/");
@@ -13,10 +13,15 @@ let basePath = "";
 
 const withoutBase = (path: string) => path.startsWith(basePath) ? path.slice(basePath.length) || "/" : path;
 
-const show = (path: string, search: string) => batch(() => {
-    currentPath.value = path;
-    currentSearch.value = search.replace(/^\?/, "");
-});
+function show(path: string, search: string, isArrival = true): void {
+    if (isArrival && path !== currentPath.peek()) {
+        arrive();
+    }
+    batch(() => {
+        currentPath.value = path;
+        currentSearch.value = search.replace(/^\?/, "");
+    });
+}
 
 const followAddress = () => show(withoutBase(location.pathname), location.search);
 
@@ -30,9 +35,14 @@ export function startRouting(base = ""): void {
     followAddress();
 }
 
+/**
+ * Shows another address, as a link does. With `replace` it takes the place of the present one in the history, which
+ * is for an address that leads on to another and for one that follows what the user does on the page: it does not
+ * count as going to another page, so the focus stays where it is.
+ */
 export function navigate(path: string, options: { replace?: boolean } = {}): void {
     history[options.replace ? "replaceState" : "pushState"](null, "", basePath + path);
-    show(path.split(/[?#]/)[0]!, /\?([^#]*)/.exec(path)?.[1] ?? "");
+    show(path.split(/[?#]/)[0]!, /\?([^#]*)/.exec(path)?.[1] ?? "", !options.replace);
     scrollTo(0, 0);
 }
 
@@ -77,28 +87,43 @@ interface Nested {
 export type RouteContext<Pattern extends string = string> =
     Pattern extends `${string}/*` ? Matched<Pattern> & Nested : Matched<Pattern>;
 
-type View<Pattern extends string> = (context: RouteContext<Pattern>) => Component;
-
-export interface Route {
-    readonly pattern: string;
-    readonly view: (context: Matched<string> & Nested) => Component | Promise<Component>;
+/** What an address shows. */
+export interface RoutedView {
+    /**
+     * What this view alone adds to the title of the window. The routers put the parts together, the innermost first
+     * and the name of the application last. A title that is not known yet is undefined, which only a function can
+     * give: it is left out until it is there, and the focus waits for it. A view that adds nothing says null.
+     */
+    readonly title: string | null | (() => string | null | undefined);
+    readonly content: Component;
 }
 
-export const route = <Pattern extends string>(pattern: Pattern, view: View<Pattern>): Route =>
+type View<Pattern extends string> = (context: RouteContext<Pattern>) => RoutedView;
+
+export interface Route<Pattern extends string = string> {
+    readonly pattern: Pattern;
+    readonly view: (context: Matched<string> & Nested) => RoutedView | Promise<RoutedView>;
+}
+
+export const route = <Pattern extends string>(pattern: Pattern, view: View<Pattern>): Route<Pattern> =>
     ({pattern, view: view as unknown as Route["view"]});
 
 /** A route whose view is in a module of its own, fetched when the route is first shown. */
 export const lazyRoute = <Pattern extends string>(pattern: Pattern, load: () => Promise<{
     default: View<Pattern>
-}>): Route =>
+}>): Route<Pattern> =>
     ({pattern, view: context => load().then(module => building(() => module.default(context as unknown as RouteContext<Pattern>)))});
 
+/** What is shown where no view of a route can be. A router inside a view shows what the one outside does. */
 export interface RouterOptions {
-    /** The address of the view this router is in, which the paths of its own views start with. */
-    base?: string;
-    notFound: (path: string) => Component;
+    notFound: (path: string) => RoutedView;
     loading: () => Component;
-    error: (error: unknown) => Component;
+    error: (error: unknown) => RoutedView;
+}
+
+export interface RootRouterOptions extends RouterOptions {
+    /** The name of the application, which ends the title of the window. */
+    name: Reactive<string>;
 }
 
 interface Match {
@@ -136,54 +161,255 @@ function match(routes: readonly Route[], path: string): Match | undefined {
 }
 
 /**
- * Shows the view of the first route that matches `rest`. A view is created the first time its address is shown and
- * kept after that, so going back to it is immediate and finds it as it was left.
+ * Whether the application shows an address of `pattern`, which is written as that of a route: `"/bills"` is that
+ * address alone and `"/bills/*"` also all under it. This is for what is outside of the router and follows it, as the
+ * item of a menu that is current. A pattern with a parameter would match what another route is for, so what a
+ * parameter stands for is asked of the router: {@link Router.paramsOf}.
  */
-export function router(routes: readonly Route[], rest: () => string, options: RouterOptions): () => Component {
-    const views = new Map<string, Signal<Component>>();
-    const shown = computed(() => {
-        const path = rest();
-        const found = match(routes, path);
-        if (!found) {
-            return signal(building(() => options.notFound(path)));
-        }
-        // Two routes can match the same part of an address, as "/a" and "/a/*" do, and each has a view of its own
-        const key = `${found.route.pattern} ${found.matched}`;
-        let view = views.get(key);
-        if (!view || view.peek().destroyed) {
-            // A view that could not be loaded is not kept, so that it is tried again the next time
-            view = keptByCaller(() => building(() => createView(found, rest, options, () => views.delete(key))));
-            views.set(key, view);
-        }
-        return view;
-    });
-    return () => shown.value.value;
+export function isAt<Pattern extends string>(pattern: Pattern extends `${string}/:${string}` ? never : Pattern): boolean {
+    if (segmentsOf(pattern).some(segment => segment.startsWith(":"))) {
+        throw new Error(`isAt("${pattern}") has a parameter, which would match addresses that other routes are for. `
+            + "Ask the router, which knows the route that is shown: pages.paramsOf(pattern) !== undefined.");
+    }
+    return match([{pattern} as unknown as Route], currentPath.value) !== undefined;
 }
 
-function createView(found: Match, rest: () => string, options: RouterOptions, forget: () => void): Signal<Component> {
+/** A place for one router: the page itself, or the view of a route that ends in `/*`. */
+class Place {
+    readonly routers = signal<readonly Router<string>[]>([]);
+    readonly name: string;
+    /** The address of the view, which those of its own views start with. */
+    readonly base: string;
+    readonly rest: () => string;
+    readonly options: RouterOptions | undefined;
+
+    constructor(name: string, base: string, rest: () => string, options?: RouterOptions) {
+        this.name = name;
+        this.base = base;
+        this.rest = rest;
+        this.options = options;
+    }
+}
+
+const root = new Place("the page", "", () => currentPath.value);
+const places = new WeakMap<object, Place>();
+
+/** A view that a router keeps. */
+class Kept {
+    readonly place: Place;
+    /** Undefined while its module is fetched. */
+    readonly view = signal<RoutedView | undefined>(undefined);
+
+    constructor(place: Place) {
+        this.place = place;
+    }
+
+    title(): string | null | undefined {
+        const view = this.view.value;
+        return view && read(view.title);
+    }
+}
+
+/** The views that are shown, from the outermost to the innermost. */
+const trail = computed(() => {
+    const views: Kept[] = [];
+    for (let place: Place | undefined = root; place;) {
+        const kept: Kept | undefined = place.routers.value[0]?.shown.value;
+        if (kept) {
+            views.push(kept);
+        }
+        place = kept?.place;
+    }
+    return views;
+});
+
+/** The last time the user went to another address, for as long as a view of it may still come. */
+let arrival: {
+    /** What was shown before. */
+    readonly left: readonly Kept[];
+    /** What had the focus, as the link that was clicked. */
+    readonly origin: Element | null;
+    /** What was given the focus since then, and the view it is of. */
+    placed?: { readonly element: Element; readonly view: Kept };
+} | undefined;
+
+function arrive(): void {
+    const left = once(() => trail.value);
+    // The first page is where the browser starts by itself
+    arrival = left.length > 0 ? {left, origin: document.activeElement} : undefined;
+}
+
+/**
+ * Puts the focus on the heading of what the user came to, as the browser does with a new document: the keyboard goes
+ * on from there, and a screen reader says where it is. It is the innermost view that was not shown before, once it is
+ * known what it is called. A focus that the user or the view has moved meanwhile is left alone.
+ */
+function moveFocus(): void {
+    const view = once(() => trail.value).findLast(kept => !arrival?.left.includes(kept));
+    if (!arrival || !view || view === arrival.placed?.view || once(() => view.title()) === undefined) {
+        return;
+    }
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== arrival.origin && active !== arrival.placed?.element) {
+        arrival = undefined;
+        return;
+    }
+    const content = view.view.peek()!.content.el;
+    const element = content.querySelector<HTMLElement>("h1") ?? content;
+    if (!element.hasAttribute("tabindex")) {
+        element.setAttribute("tabindex", "-1");
+    }
+    element.focus({preventScroll: true});
+    arrival.placed = {element, view};
+}
+
+/**
+ * Shows the view of the first route that matches the address. A view is created the first time its address is shown
+ * and kept after that, so going back to it is immediate and finds it as it was left.
+ */
+export class Router<Patterns extends string> extends Component {
+    /** The view of the address, for the routers alone: what is outside follows the address and not the view. @internal */
+    readonly shown = signal<Kept | undefined>(undefined);
+    readonly #routes: readonly Route[];
+    readonly #place: Place;
+    readonly #found: { readonly value: Match | undefined };
+
+    /** @internal */
+    constructor(routes: readonly Route[], place: Place, options: RouterOptions, name?: Reactive<string>) {
+        super("div");
+        this.#routes = routes;
+        this.#place = place;
+        const found = computed(() => match(routes, place.rest()));
+        this.#found = found;
+        const views = new Map<string, Kept>();
+        // Apart from showing the view, which happens again when the view has loaded
+        this.effect(() => {
+            const path = place.rest();
+            const match = found.value;
+            // Two routes can match the same part of an address, as "/a" and "/a/*" do, and each has a view of its own
+            const key = match ? `${match.route.pattern} ${match.matched}` : ` ${path}`;
+            let kept = views.get(key);
+            if (!kept || kept.view.peek()?.content.destroyed) {
+                // A view that could not be loaded is not kept, so that it is tried again the next time
+                kept = keptByCaller(() => building(() => match ? createView(match, place, options, () => views.delete(key))
+                    : keep(new Kept(new Place(path, place.base + path, () => "/")), options.notFound(path), path)));
+                views.set(key, kept);
+            }
+            this.shown.value = kept;
+        });
+        this.add(() => this.shown.value?.view.value?.content ?? options.loading());
+        this.#takePlace();
+        if (name !== undefined) {
+            this.effect(() => {
+                const parts = trail.value.map(kept => kept.title()).reverse();
+                if (parts.length > 0) {
+                    document.title = [...parts, read(name)].filter(Boolean).join(" · ");
+                    // After all that follows the address has caught up, so that the view is in its place
+                    queueMicrotask(moveFocus);
+                }
+            });
+            this.onLeave(() => document.title = untracked(() => read(name)));
+        }
+    }
+
+    /**
+     * The parameters of the address if `pattern` is the route that is shown, and undefined if it is another: for
+     * what is outside of the router and depends on them, as a menu with the name of the customer. It then gets the
+     * customer itself, as with `Customer.follow`, which is the same object as the view has.
+     */
+    paramsOf<Pattern extends Patterns>(pattern: Pattern): Readonly<Record<ParamNames<Pattern>, string>> | undefined {
+        if (!this.#routes.some(candidate => candidate.pattern === pattern)) {
+            throw new Error(`"${pattern}" is not the pattern of a route of this router. Those are: ${
+                this.#routes.map(candidate => candidate.pattern).join(", ")}`);
+        }
+        const found = this.#found.value;
+        return found?.route.pattern === pattern ? found.params as Record<ParamNames<Pattern>, string> : undefined;
+    }
+
+    /** Is the router of its place for as long as it is shown. */
+    #takePlace(): void {
+        const {routers, name} = this.#place;
+        const visits = signal(0);
+        this.effect(() => {
+            if (visits.value > 0 && !routers.peek().includes(this)) {
+                routers.update(others => [...others, this]);
+                if (routers.peek().length === 1) {
+                    return;
+                }
+                // One that takes the place of another may come before that one has gone
+                queueMicrotask(() => routers.peek().length > 1 && misuse(new Error(`Two routers are shown for ${name}. `
+                    + "The router shows the page and names it, so there is one: let what is beside it follow the address "
+                    + "in a function, with context.rest(), isAt(pattern) or paramsOf(pattern). A router inside the view "
+                    + "of a route is given the context of that view: router(routes, context).")));
+            }
+        });
+        // The effect waits until the router is shown, and again after it was left
+        visits.value = 1;
+        this.onLeave(() => {
+            routers.update(others => others.filter(other => other !== this));
+            visits.update(count => count + 1);
+        });
+        this.onDestroy(() => routers.update(others => others.filter(other => other !== this)));
+    }
+}
+
+type PatternOf<Routes extends readonly Route[]> = Routes[number]["pattern"];
+
+/** The router of the page. It gives the window its title and moves the focus to what the user goes to. */
+export function router<const Routes extends readonly Route[]>(routes: Routes, options: RootRouterOptions): Router<PatternOf<Routes>>;
+/** A router inside the view of a route that ends in `/*`. It is given the context of that view, as the view got it. */
+export function router<const Routes extends readonly Route[]>(routes: Routes, context: Matched<string> & Nested,
+                                                              options?: Partial<RouterOptions>): Router<PatternOf<Routes>>;
+export function router(routes: readonly Route[], at: RootRouterOptions | (Matched<string> & Nested),
+                       options?: Partial<RouterOptions>): Router<string> {
+    if ("name" in at) {
+        return new Router(routes, root, at, at.name);
+    }
+    const place = places.get(at);
+    if (!place) {
+        throw new Error("A router inside a view takes the context that the view was given, itself and not a copy, and "
+            + "the pattern of the route of that view ends in /*. The router of the page takes options with a name.");
+    }
+    return new Router(routes, place, {...place.options!, ...options});
+}
+
+function keep(kept: Kept, view: RoutedView, path: string): Kept {
+    if (!(view?.content instanceof Component) || view.title === undefined) {
+        throw new Error(`The view of ${path} has to be {title, content}: what it is called in the title of the window, `
+            + "or null if it adds nothing, and the component that it shows. A title that is not known yet is a function "
+            + "that gives undefined.");
+    }
+    kept.view.value = view;
+    return kept;
+}
+
+function createView(found: Match, outer: Place, options: RouterOptions, forget: () => void): Kept {
     const prefix = found.matched === "/" ? "" : found.matched;
     let lastRest = "/";
     const context: Matched<string> & Nested = {
         params: found.params,
-        path: (options.base ?? "") + prefix,
+        path: outer.base + prefix,
         rest: () => {
-            const path = rest();
+            const path = outer.rest();
             if (path === prefix || path.startsWith(prefix + "/")) {
                 lastRest = path.slice(prefix.length) || "/";
             }
             return lastRest;
         },
     };
+    const place = new Place(outer.base + found.route.pattern, context.path, context.rest, options);
+    if (found.route.pattern.endsWith("/*")) {
+        places.set(context, place);
+    }
+    const kept = new Kept(place);
     const created = found.route.view(context);
     if (!(created instanceof Promise)) {
-        return signal(created);
+        return keep(kept, created, context.path);
     }
-    const loading = options.loading();
-    const view = signal(loading);
-    created.then(component => view.value = component, error => {
+    created.then(view => keep(kept, view, context.path)).catch((error: unknown) => {
         console.error(`Could not load the view for ${context.path}`, error);
         forget();
-        view.value = options.error(error);
-    }).finally(() => loading.destroy());
-    return view;
+        keep(kept, building(() => options.error(error)), context.path);
+    });
+    return kept;
 }

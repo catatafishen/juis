@@ -18,7 +18,7 @@ Until it is on npm, install the built package of a [release](https://github.com/
 its address:
 
 ```sh
-npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.8/juis-2.0.0-alpha.8.tgz
+npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.9/juis-2.0.0-alpha.9.tgz
 ```
 
 npm 12 fetches from an address outside the registry only where a project asks for it: put `allow-remote=root` in
@@ -398,27 +398,65 @@ then English.
 ## Routing
 
 ```ts
-import {Component, currentPath, h, lazyRoute, link, route, router, startRouting} from "juis/ui";
+import {Component, h, isAt, lazyRoute, link, route, router, startRouting} from "juis/ui";
 
 startRouting();
+const pages = router([
+    route("/", () => ({title: null, content: h("h1", "Home")})),
+    route("/bills", () => ({title: "Bills", content: unpaidBills(new Date(2026, 0, 1))})),
+    route("/bills/:id", billPage),
+    lazyRoute("/customers/:id/*", () => import("./customer.ts")),
+], {
+    name: "Billing",
+    notFound: path => ({title: "Not found", content: h("p", `Nothing at ${path}`)}),
+    loading: () => h("p", "Loading…"),
+    error: () => ({title: "Not loaded", content: h("p", "The page could not be loaded")}),
+});
 const app = h("main",
-    h("nav", link("/", "Home"), link("/bills", "Bills")),
-    router([
-        route("/", () => h("h1", "Home")),
-        route("/bills", () => unpaidBills(new Date(2026, 0, 1))),
-        route("/bills/:id", ({params}) => billPage(Number(params.id))),
-        lazyRoute("/settings/*", () => import("./settings.ts")),
-    ], () => currentPath.value, {
-        notFound: path => h("p", `Nothing at ${path}`),
-        loading: () => h("p", "Loading…"),
-        error: () => h("p", "The page could not be loaded"),
-    }));
+    h("nav",
+        link("/", {"aria-current": () => isAt("/") ? "page" : null}, "Home"),
+        link("/bills", {"aria-current": () => isAt("/bills/*") ? "page" : null}, "Bills")),
+    pages);
 Component.mount(app, document.body);
 ```
 
 A pattern is the whole of an address unless it ends in `/*`; the view of such a route gets `rest()`, for a router
 or tabs inside it. The parameters of a pattern are typed. The module of a `lazyRoute` exports its view as
 `default` and is fetched when the route is first shown.
+
+### Titles, focus and routers inside routers
+
+A view says what it is called and what it shows. A router inside it is given the `context` of the view, and shows
+what the outer one does where there is no view:
+
+```ts
+// customer.ts, the view of "/customers/:id/*"
+export default function customer(context: RouteContext<"/customers/:id/*">): RoutedView {
+    const content = h("section");
+    const contact = Contact.follow(() => Number(context.params.id), content);
+    content.add(router([
+        route("/", () => ({title: null, content: h("h1", () => contact.value?.name)})),
+        route("/invoices", () => ({title: "Invoices", content: h("h1", "Invoices")})),
+    ], context));
+    return {title: () => contact.value?.name, content};
+}
+```
+
+- **The title of the window** is that of every view that is shown, the innermost first, and then the name of the
+  application: `Invoices · Jane Smith · Billing`. Each view names only its own part. `null` adds nothing. A function
+  that gives `undefined` says that the title is not known yet, and it is left out until it is.
+- **The focus** goes to the `h1` of the view that the user came to, or to the view if it has none, as a browser
+  starts anew with a new document: the keyboard goes on from there, and a screen reader says where it is. Of nested
+  views it is the innermost that was not shown before. It waits for a module and for a title that is not known yet.
+  It stays where it is on the first page, when only the query changes, after `navigate(path, {replace: true})`, and
+  when the view or the user has moved it. The heading is focused by the program, so a stylesheet may leave out its
+  outline (`h1:focus { outline: none }`).
+- **One router for each view.** Two at once are an error: it could not be known which of them names the page. What is
+  beside the router follows the address in a function: `context.rest()` in a view, and `isAt(pattern)` anywhere.
+- **What is outside follows the address, never the view.** A menu that depends on a parameter asks the router with
+  `pages.paramsOf("/customers/:id/*")?.id`, which is undefined where another route is shown, and gets the customer
+  itself with `Contact.follow`. That is the same object as the view has. What only the view knows, as what is not
+  saved, is kept in a signal that is made above both and given to both.
 
 ### The life of a routed view
 
@@ -438,8 +476,6 @@ or tabs inside it. The parameters of a pattern are typed. The module of a `lazyR
   router ends.
 - **A module that could not be fetched.** A `lazyRoute` shows `loading()` while its module is fetched and
   `error(…)` when that fails. A failed view is not kept, so the next visit tries again.
-- **Routers inside routers.** The view of a `/*` route may hold a router of its own, given `rest` as its path and
-  `base: path` so that its views know their whole address.
 
 ## Events
 

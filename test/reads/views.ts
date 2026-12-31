@@ -4,7 +4,7 @@
  */
 import {computed, once, signal} from "juis/core";
 import type {Entity, ReadOnlyEntity, ReadOnlyModel} from "juis/data";
-import {type Component, each, h, keyed} from "juis/ui";
+import {type Component, each, h, isAt, keyed, route, router} from "juis/ui";
 import {building} from "../../src/core/signals.ts";
 
 interface Note extends Entity {
@@ -43,6 +43,13 @@ const tabbedOf = <T extends Entity>(entity: T, tabs: (entity: T) => readonly Tab
 const opened = (load: () => Promise<{ default: () => Component }>): Promise<Component> =>
     load().then(module => building(() => module.default()));
 
+const options = {
+    name: "App",
+    notFound: () => ({title: "Not found", content: h("p")}),
+    loading: () => h("p"),
+    error: () => ({title: "Error", content: h("p")}),
+};
+
 export const followed = [
     building(() => h("p", () => name.value)),
     building(() => h("p", {title: () => note.text})),
@@ -56,9 +63,17 @@ export const followed = [
     building(() => card({title: () => "fixed", onclick: () => console.log(name.value, note.text)})),
     building(() => h("p", () => greeting())),
     building(() => h("p", () => `${total.sum} ${followedTotal.value?.sum}`)),
+    building(() => h("a", {"aria-current": () => isAt("/bills/*") ? "page" : null})),
+    router([route("/followed", () => ({title: () => name.value, content: h("p", () => name.value)}))], options),
 ];
 
 export const unfollowed = [
+    router([route("/title", () => ({title: name.value, content: h("p")}))], options), // unfollowed
+    router([route("/content", () => ({title: null, content: h("p", name.value)}))], options), // unfollowed
+    router([route("/outer/*", context => ({title: null, content: h("p", router([
+        route("/inner", () => ({title: null, content: h("p", name.value)})), // unfollowed
+    ], context))}))], options),
+    building(() => h("a", isAt("/bills/*") ? "here" : "there")), // unfollowed
     building(() => h("p", name.value)), // unfollowed
     building(() => h("p", note.text)), // unfollowed
     building(() => h("p", String(total.sum))), // unfollowed

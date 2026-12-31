@@ -1,17 +1,20 @@
 import "./dom.ts";
-import {test} from "node:test";
+import {afterEach, test} from "node:test";
 import assert from "node:assert/strict";
-import {Component, h} from "../src/ui/component.ts";
+import {onMisuse, signal} from "../src/core/signals.ts";
+import {type Child, Component, h} from "../src/ui/component.ts";
 import {
     currentPath,
     currentQuery,
+    isAt,
     lazyRoute,
     link,
     navigate,
+    type RootRouterOptions,
     route,
+    type RoutedView,
     router,
-    type RouterOptions,
-    startRouting
+    startRouting,
 } from "../src/ui/router.ts";
 
 Object.assign(globalThis, {
@@ -19,30 +22,54 @@ Object.assign(globalThis, {
     scrollTo: () => undefined,
 });
 
-const pages: RouterOptions = {
-    notFound: path => h("p", `not found: ${path}`),
+const view = (title: RoutedView["title"], ...content: Child[]): RoutedView => ({title, content: h("p", ...content)});
+const pages: RootRouterOptions = {
+    name: "App",
+    notFound: path => view("Not found", `not found: ${path}`),
     loading: () => h("p", "loading"),
-    error: () => h("p", "error"),
+    error: () => view("Error", "error"),
 };
 const tick = () => new Promise(resolve => setTimeout(resolve));
+const text = (component: Component) => component.el.textContent;
+
+/** Elements are not given to assert.equal, which would print the whole document when they differ. */
+const same = (actual: unknown, expected: unknown) => assert.ok(actual === expected, "another element");
+
+let mounted: Component[] = [];
+const show = (...children: Child[]) => {
+    const component = Component.mount(h("div", ...children), document.body);
+    mounted.push(component);
+    return component;
+};
+const focused = () => document.activeElement?.textContent;
+
+afterEach(async () => {
+    mounted.forEach(component => component.destroy());
+    mounted = [];
+    await tick();
+    onMisuse(problem => {
+        throw problem;
+    });
+    startRouting();
+    navigate("/");
+});
 
 test("the view of the first matching route is shown and gets the parameters of its pattern", () => {
-    startRouting();
-    const view = Component.mount(h("div", router([
-        route("/stocks/:stockCode", ({params, path}) => h("p", `stock ${params.stockCode} at ${path}`)),
-        route("/stocks", () => h("p", "stock list")),
-    ], () => currentPath.value, pages)), document.body);
+    const shown = show(router([
+        route("/stocks/:stockCode", ({params, path}) => view(null, `stock ${params.stockCode} at ${path}`)),
+        route("/stocks", () => view(null, "stock list")),
+    ], pages));
     navigate("/stocks");
-    assert.equal(view.el.textContent, "stock list");
+    assert.equal(text(shown), "stock list");
     navigate("/stocks/main-hall");
-    assert.equal(view.el.textContent, "stock main-hall at /stocks/main-hall");
+    assert.equal(text(shown), "stock main-hall at /stocks/main-hall");
     navigate("/bills");
-    assert.equal(view.el.textContent, "not found: /bills");
+    assert.equal(text(shown), "not found: /bills");
     // A pattern is the whole of an address, unless it ends in /*
     navigate("/stocks/main-hall/shelves");
-    assert.equal(view.el.textContent, "not found: /stocks/main-hall/shelves");
+    assert.equal(text(shown), "not found: /stocks/main-hall/shelves");
     navigate("/stocks/main-hall/");
-    assert.equal(view.el.textContent, "stock main-hall at /stocks/main-hall");
+    assert.equal(text(shown), "stock main-hall at /stocks/main-hall");
 });
 
 test("routing that is started again listens to the address bar once", () => {
@@ -55,74 +82,283 @@ test("routing that is started again listens to the address bar once", () => {
 });
 
 test("a kept view follows the query of the address, which is no part of the path", () => {
-    const view = Component.mount(h("div", router([
-        route("/q", () => h("p", () => `tab ${currentQuery.value.get("tab") ?? "none"}`)),
-    ], () => currentPath.value, pages)), document.body);
+    const pagesShown = router([
+        route("/q", () => view(null, () => `tab ${currentQuery.value.get("tab") ?? "none"}`)),
+    ], pages);
+    show(pagesShown);
     navigate("/q?tab=one#top");
     assert.equal(currentPath.value, "/q");
-    const shown = view.el.firstElementChild;
-    assert.equal(view.el.textContent, "tab one");
+    const shown = pagesShown.el.firstElementChild;
+    assert.equal(text(pagesShown), "tab one");
     navigate("/q?tab=two");
-    assert.equal(view.el.textContent, "tab two");
-    assert.equal(view.el.firstElementChild, shown);
+    assert.equal(text(pagesShown), "tab two");
+    same(pagesShown.el.firstElementChild, shown);
     navigate("/q");
-    assert.equal(view.el.textContent, "tab none");
+    assert.equal(text(pagesShown), "tab none");
 });
 
 test("a view is kept, so going back shows the same component", () => {
-    const view = Component.mount(h("div", router([
-        route("/a", () => h("input")),
-        route("/b", () => h("p", "b")),
-    ], () => currentPath.value, pages)), document.body);
+    const shown = router([
+        route("/a", () => ({title: "A", content: h("input")})),
+        route("/b", () => view("B", "b")),
+    ], pages);
+    show(shown);
     navigate("/a");
-    const input = view.el.firstElementChild as HTMLInputElement;
+    const input = shown.el.firstElementChild as HTMLInputElement;
     input.value = "typed";
     navigate("/b");
+    assert.equal(document.title, "B · App");
     navigate("/a");
-    assert.equal(view.el.firstElementChild, input);
+    same(shown.el.firstElementChild, input);
     assert.equal(input.value, "typed");
+    assert.equal(document.title, "A · App");
 });
 
 test("a route and the one for what is under it have a view each, though both match the same part of the address", () => {
-    const view = Component.mount(h("div", router([
-        route("/c", () => h("p", "list")),
-        route("/c/*", ({rest}) => h("p", () => `under ${rest()}`)),
-    ], () => currentPath.value, pages)), document.body);
+    const shown = show(router([
+        route("/c", () => view(null, "list")),
+        route("/c/*", ({rest}) => view(null, () => `under ${rest()}`)),
+    ], pages));
     navigate("/c");
-    assert.equal(view.el.textContent, "list");
+    assert.equal(text(shown), "list");
     navigate("/c/x");
-    assert.equal(view.el.textContent, "under /x");
+    assert.equal(text(shown), "under /x");
     navigate("/c");
-    assert.equal(view.el.textContent, "list");
+    assert.equal(text(shown), "list");
 });
 
-test("a router inside a view matches what the outer route left over", () => {
-    const view = Component.mount(h("div", router([
-        route("/:appCode/*", app => h("section", `${app.params.appCode}: `, router([
-            route("/bank-accounts", inner => h("b", `accounts at ${inner.path}`)),
-        ], app.rest, {...pages, base: app.path}))),
-    ], () => currentPath.value, pages)), document.body);
+test("a router inside a view matches what the outer route left over, and shows what the outer one does where there is no view", () => {
+    const shown = show(router([
+        route("/:appCode/*", app => view(app.params.appCode, `${app.params.appCode}: `, router([
+            route("/bank-accounts", inner => view("Accounts", `accounts at ${inner.path}`)),
+        ], app))),
+    ], pages));
     navigate("/acme/bank-accounts");
-    assert.equal(view.el.textContent, "acme: accounts at /acme/bank-accounts");
+    assert.equal(text(shown), "acme: accounts at /acme/bank-accounts");
     navigate("/other/bank-accounts");
-    assert.equal(view.el.textContent, "other: accounts at /other/bank-accounts");
+    assert.equal(text(shown), "other: accounts at /other/bank-accounts");
+    navigate("/other/none");
+    assert.equal(text(shown), "other: not found: /none");
+    assert.equal(document.title, "Not found · other · App");
 });
 
 test("a lazy route shows the loading page until its module has arrived", async () => {
-    const view = Component.mount(h("div", router([
-        lazyRoute("/reports", () => Promise.resolve({default: () => h("p", "reports")})),
-    ], () => currentPath.value, pages)), document.body);
+    const shown = show(router([
+        lazyRoute("/reports", () => Promise.resolve({default: () => view("Reports", "reports")})),
+    ], pages));
     navigate("/reports");
-    assert.equal(view.el.textContent, "loading");
+    assert.equal(text(shown), "loading");
+    assert.equal(document.title, "App");
     await tick();
-    assert.equal(view.el.textContent, "reports");
+    assert.equal(text(shown), "reports");
+    assert.equal(document.title, "Reports · App");
+});
+
+test("a module that could not be fetched shows the error, and is tried again the next time", async t => {
+    t.mock.method(console, "error", () => undefined);
+    let isOffline = true;
+    const shown = show(router([
+        lazyRoute("/reports", () => isOffline ? Promise.reject(new Error("offline"))
+            : Promise.resolve({default: () => view("Reports", "reports")})),
+        route("/", () => view(null, "home")),
+    ], pages));
+    navigate("/reports");
+    await tick();
+    assert.equal(text(shown), "error");
+    assert.equal(document.title, "Error · App");
+    isOffline = false;
+    navigate("/");
+    navigate("/reports");
+    await tick();
+    assert.equal(text(shown), "reports");
 });
 
 test("a link navigates without loading the page and is served under the base path", () => {
     startRouting("/next");
-    const anchor = Component.mount(link("/stocks", "Stocks"), document.body);
-    assert.equal(anchor.el.getAttribute("href"), "/next/stocks");
-    anchor.el.click();
+    const anchor = show(link("/stocks", "Stocks")).el.querySelector("a")!;
+    assert.equal(anchor.getAttribute("href"), "/next/stocks");
+    anchor.click();
     assert.equal(currentPath.value, "/stocks");
     assert.equal(location.pathname, "/next/stocks");
+});
+
+/** `/acme/contacts/42/invoices`: an app, a contact in it, and a tab of the contact. */
+const nested = (contactName: () => string | undefined) => router([
+    route("/", () => ({title: null, content: h("h1", "home")})),
+    route("/:appCode/*", app => ({title: () => app.params.appCode, content: h("div", h("h1", "app"), router([
+        route("/", () => view(null, "start")),
+        route("/contacts/:id/*", contact => ({title: contactName, content: h("div", router([
+            route("/", () => ({title: null, content: h("h1", "contact")})),
+            route("/invoices", () => ({title: "Invoices", content: h("h1", "invoices")})),
+            route("/notes", () => ({title: "Notes", content: h("h1", "notes")})),
+        ], contact))})),
+    ], app))})),
+], pages);
+
+test("the title of the window is that of every router, from the innermost out", () => {
+    const name = signal<string | undefined>(undefined);
+    const shown = show(nested(() => name.value));
+    assert.equal(document.title, "App");
+    navigate("/acme/contacts/42/invoices");
+    assert.equal(document.title, "Invoices · acme · App");
+    name.value = "Jane Smith";
+    assert.equal(document.title, "Invoices · Jane Smith · acme · App");
+    navigate("/acme/contacts/42");
+    assert.equal(document.title, "Jane Smith · acme · App");
+    navigate("/acme");
+    assert.equal(document.title, "acme · App");
+    // The views of the contact are kept, and are not shown
+    name.value = "Joan Smith";
+    assert.equal(document.title, "acme · App");
+    navigate("/acme/contacts/42/invoices");
+    assert.equal(document.title, "Invoices · Joan Smith · acme · App");
+    shown.destroy();
+    assert.equal(document.title, "App");
+});
+
+test("the focus goes to the heading of the innermost view that is another one, and nowhere on the first page", async () => {
+    show(nested(() => "Jane"));
+    await tick();
+    same(document.activeElement, document.body);
+    navigate("/acme/contacts/42/invoices");
+    await tick();
+    assert.equal(focused(), "invoices");
+    navigate("/acme/contacts/42/notes");
+    await tick();
+    assert.equal(focused(), "notes");
+    navigate("/acme/contacts/42/invoices?tab=open");
+    await tick();
+    assert.equal(focused(), "invoices");
+    // A view without a heading takes the focus itself
+    navigate("/acme");
+    await tick();
+    assert.equal(focused(), "start");
+});
+
+test("the focus stays where it is when only the query changes, or when the address is replaced", async () => {
+    const field = h("input");
+    show(field, nested(() => "Jane"));
+    navigate("/acme/contacts/42/invoices");
+    await tick();
+    field.el.focus();
+    navigate("/acme/contacts/42/invoices?tab=open");
+    await tick();
+    same(document.activeElement, field.el);
+    navigate("/acme/contacts/42/notes", {replace: true});
+    await tick();
+    same(document.activeElement, field.el);
+});
+
+test("the focus waits for a view that is loading and for its title, and goes on through an address that leads on", async () => {
+    let load = (_module: { default: () => RoutedView }): void => undefined;
+    const title = signal<string | undefined>(undefined);
+    const heading = signal("loading");
+    const anchor = link("/slow", "Slow");
+    show(anchor, router([
+        route("/", () => view(null, "home")),
+        route("/old", () => {
+            queueMicrotask(() => navigate("/new", {replace: true}));
+            return view(null, "old");
+        }),
+        route("/new", () => ({title: "New", content: h("h1", "new")})),
+        lazyRoute("/slow", () => new Promise(resolve => load = resolve)),
+    ], pages));
+    anchor.el.focus();
+    anchor.el.click();
+    await tick();
+    same(document.activeElement, anchor.el);
+    load({default: () => ({title: () => title.value, content: h("h1", () => heading.value)})});
+    await tick();
+    same(document.activeElement, anchor.el);
+    title.value = heading.value = "slow";
+    await tick();
+    assert.equal(focused(), "slow");
+    navigate("/old");
+    await tick();
+    assert.equal(focused(), "new");
+});
+
+test("a focus that the view or the user moved is left alone", async () => {
+    const title = signal<string | undefined>(undefined);
+    const search = h("input");
+    const field = h("input");
+    show(field, router([
+        route("/", () => view(null, "home")),
+        route("/search", () => {
+            search.effect(() => queueMicrotask(() => search.el.focus()));
+            return {title: "Search", content: h("div", h("h1", "search"), search)};
+        }),
+        route("/slow", () => ({title: () => title.value, content: h("h1", "slow")})),
+    ], pages));
+    navigate("/slow");
+    await tick();
+    field.el.focus();
+    title.value = "Slow";
+    await tick();
+    same(document.activeElement, field.el);
+    navigate("/search");
+    search.el.focus();
+    await tick();
+    same(document.activeElement, search.el);
+});
+
+test("two routers that are shown for the same view are a misuse, and one that was left or made anew is not", async () => {
+    const problems: string[] = [];
+    onMisuse(problem => problems.push(problem.message));
+    const version = signal(1);
+    const inner = (name: string) => [route("/x", () => view(name, name))];
+    show(router([
+        route("/one/*", context => view("one", () => (version.value, router(inner("one"), context)))),
+        route("/two/*", context => view("two", router(inner("left"), context), router(inner("right"), context))),
+        route("/root/*", () => view("root", router(inner("root"), pages))),
+    ], pages));
+    navigate("/one/x");
+    version.value = 2;
+    await tick();
+    assert.deepEqual(problems, []);
+    assert.equal(document.title, "one · one · App");
+    navigate("/two/x");
+    await tick();
+    assert.equal(problems.length, 1);
+    assert.match(problems[0]!, /Two routers are shown for \/two\/\*/);
+    navigate("/one/x");
+    await tick();
+    assert.equal(problems.length, 1);
+    // Options where the context belongs make another router of the page
+    navigate("/root/x");
+    await tick();
+    assert.match(problems[1]!, /Two routers are shown for the page/);
+});
+
+test("a menu follows the address and asks the router what a parameter stands for", () => {
+    const shown = router([
+        route("/login", () => view("Sign in", "login")),
+        route("/:appCode/*", () => view(null, "app")),
+    ], pages);
+    const menu = h("nav", () => `${isAt("/") ? "home" : ""}${isAt("/acme/bills/*") ? "bills" : ""}${isAt("/acme/bills") ? "!" : ""}`,
+        " ", () => shown.paramsOf("/:appCode/*")?.appCode);
+    show(menu, shown);
+    assert.equal(text(menu), "home ");
+    navigate("/acme/bills");
+    assert.equal(text(menu), "bills! acme");
+    navigate("/acme/bills/7");
+    assert.equal(text(menu), "bills acme");
+    navigate("/acme/bills-old");
+    assert.equal(text(menu), " acme");
+    navigate("/login");
+    assert.equal(text(menu), " ");
+    // @ts-expect-error A parameter is for the router to know
+    assert.throws(() => isAt("/:appCode/*"), /paramsOf/);
+    // @ts-expect-error There is no such route
+    assert.throws(() => shown.paramsOf("/apps/:appCode"), /Those are: \/login, \/:appCode\/\*/);
+});
+
+test("a view without a title or a context that is not the router's own is refused", () => {
+    // @ts-expect-error A view says what it is called
+    assert.throws(() => router([route("/", () => h("p"))], pages), /has to be \{title, content\}/);
+    // @ts-expect-error A title that is not known yet is a function
+    assert.throws(() => router([route("/", () => view(undefined))], pages), /has to be \{title, content\}/);
+    assert.throws(() => router([route("/*", context => view(null, router([], {...context})))], pages), /and not a copy/);
+    // @ts-expect-error Nothing is left over for a router by a route that does not end in /*
+    assert.throws(() => router([route("/", context => view(null, router([], context)))], pages), /ends in \/\*/);
 });
