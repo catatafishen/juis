@@ -44,7 +44,7 @@ Documented as they are when the documentation is written.
 - **What is only read**: a `ReadOnlyModel` of a `ReadOnlyEntity`. It is a class of its own, which `Model` extends, and
   not an option of `Model`, so that `save` and `create` are not there to be called and an option cannot say otherwise
   than the type. Its fields have to be `readonly`, and `basedOn` has no default: left out, it would only show as a page
-  that is out of date. `basedOn` takes models and not names, so that a wrong one does not compile.
+  that is out of date. A `Model` may leave it out, since most of what is written is stored as it is. `basedOn` takes models and not names, so that a wrong one does not compile.
 - **What the user does** is a create, a change, a delete or an action of a model. `readOnly(...)` and `setOnCreate(...)` go
   around the declaration of a field, and have to agree with `readonly` in the interface. An action is a function made by
   `Model.action(name)` and no method of the entity, whose names are those of its fields. It answers with the entity, or

@@ -53,7 +53,7 @@ sources under `node_modules/juis/src` are documented and are the reference.
 12. **Everything the server sends that has an id is a `Model`**, also what it works out and never stores: a standing,
     a quote, a summary. The id may be that of something else, or a text (`Entity<string>` with `id: "string"`). What is
     never made, changed or deleted from here is a `ReadOnlyModel` of `ReadOnlyEntity`, and its `basedOn` names the models that the server
-    works it out from. Do not fetch such data with a request of your own into a signal, and do not write a class that fetches
+    works it out from. A `Model` that is written and has worked out fields too takes `{basedOn: […]}` as its last argument. Do not fetch such data with a request of your own into a signal, and do not write a class that fetches
     and keeps it: if `Query`, `Model.follow` and `Model.changed` do not seem to be enough, that is a finding for JuiS and not a reason to go
     round it. When you add an endpoint, give each row an `id` and serve what `list` and `get` of
     the adapter ask for. A request of your own

@@ -2200,9 +2200,13 @@ export class Model<T extends Entity<EntityId> = Entity> extends ReadOnlyModel<T>
      */
     affectsListsOf: readonly { readonly revision: Signal<number> }[] = [];
 
-    /** The fields are those of the entity: one that is missing, unknown or of another kind than its type is a compile error. */
-    constructor(name: string, path: string, fields: SpecsOf<T>) {
-        super(name, path, fields as never, {basedOn: []});
+    /**
+     * The fields are those of the entity: one that is missing, unknown or of another kind than its type is a compile error.
+     * Most of what is written is only what is stored, and so based on nothing. {@link basedOn} is for one that has
+     * something in it too that the server works out, as an account that has settings and a balance.
+     */
+    constructor(name: string, path: string, fields: SpecsOf<T>, {basedOn = []}: { basedOn?: BasedOn } = {}) {
+        super(name, path, fields as never, {basedOn});
     }
 
     override get isReadOnly(): boolean {

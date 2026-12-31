@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {building, effect, signal} from "../src/core/signals.ts";
 import type {Json} from "../src/data/json.ts";
 import {onLoadFailure} from "../src/data/failures.ts";
-import {type Entity, Model, type ReadOnlyEntity, ReadOnlyModel, type Ref} from "../src/data/model.ts";
+import {type Entity, Model, readOnly, type ReadOnlyEntity, ReadOnlyModel, type Ref} from "../src/data/model.ts";
 import {Query} from "../src/data/query.ts";
 import "./rest.ts";
 import {mayDelete, mayEdit, present} from "../src/present/present.ts";
@@ -210,4 +210,37 @@ test("a query tells an empty answer from no answer", async () => {
     await settled();
     assert.ok(query.isAnswered.value);
     assert.deepEqual(query.rows.value, []);
+});
+
+test("what is written can be based on others too, for what the server works out of it", async () => {
+    interface Account extends Entity {
+        limit: number;
+        readonly balance: number;
+    }
+    const Account = new Model<Account>("Account", "accounts", {limit: "number", balance: readOnly("number")}, {basedOn: [Bill]});
+    interface AccountSum extends ReadOnlyEntity {
+        readonly sum: number;
+    }
+    const AccountSum = new ReadOnlyModel<AccountSum>("AccountSum", "account-sums", {sum: "number"}, {basedOn: [Account]});
+    assert.deepEqual(Bill.basedOn, []);
+    assert.throws(() => new Model<Bill>("Late", "late", {total: "number"}, {basedOn: [undefined as never]}), /no model yet/);
+
+    const resources: Record<string, Json> = {"accounts/1": {id: 1, limit: 5, balance: 10}, "bills/70": {id: 70, total: 1}};
+    const asked = serving(resources);
+    const account = Account.follow(() => 1, owner);
+    await settled();
+    const bill = Bill.ingest({id: 70, total: 0});
+    bill.total = 1;
+    resources["accounts/1"] = {id: 1, limit: 5, balance: 9};
+    const sums = AccountSum.revision.peek();
+    await bill.save();
+    await settled();
+    assert.equal(account.value?.balance, 9);
+    assert.notEqual(AccountSum.revision.peek(), sums);
+
+    // Its own save has the answer, so it is not asked for again
+    asked.length = 0;
+    await account.value.saveChange(it => it.limit = 5.5);
+    await settled();
+    assert.equal(asked.filter(one => one.startsWith("GET")).length, 0);
 });

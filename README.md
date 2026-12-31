@@ -18,7 +18,7 @@ Until it is on npm, install the built package of a [release](https://github.com/
 its address:
 
 ```sh
-npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.15/juis-2.0.0-alpha.15.tgz
+npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.16/juis-2.0.0-alpha.16.tgz
 ```
 
 npm 12 fetches from an address outside the registry only where a project asks for it: put `allow-remote=root` in
@@ -302,7 +302,9 @@ const ExchangeRate = new ReadOnlyModel<ExchangeRate>("ExchangeRate", "exchange-r
 
 - **`basedOn`** names the models that the server works it out from. When a bill is saved or deleted here, the summaries
   that are shown are fetched again. It is `"anything"` when nothing in particular decides it, and `[]` for what the
-  server stores and only others change. What is based on a model that is itself based on others follows those too.
+  server stores and only others change. What is based on a model that is itself based on others follows those too. A
+  `Model` takes it as well, `new Model<Account>("Account", "accounts", {limit: "number", balance: readOnly("number")},
+  {basedOn: [Payment]})`, where the server works out some of what the user otherwise changes. Without it, it is `[]`.
 - **An id** is often that of something else, or a key. It is a number unless the entity says otherwise, with
   `ReadOnlyEntity<string>` or `Entity<string>` in its type and `id: "string"` in its fields.
 - **What it takes of the adapter** is `list` and `get`, see [below](#the-server-is-reached-through-an-adapter). What an
