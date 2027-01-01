@@ -2,7 +2,7 @@
  * Views for the test of `checkReads`, which reads them and never runs them. A line that ends in `// unfollowed` has a
  * read that the check has to report, and no other line has one.
  */
-import {computed, once, signal} from "juis/core";
+import {computed, effect, once, signal} from "juis/core";
 import type {Entity, ReadOnlyEntity, ReadOnlyModel} from "juis/data";
 import {type Component, each, h, isAt, keyed, route, router} from "juis/ui";
 import {building} from "../../src/core/signals.ts";
@@ -51,6 +51,12 @@ const started = (work: () => Promise<unknown>): Component => {
     return h("p");
 };
 
+const shownWith = (start: () => unknown): Component => {
+    const view = h("p");
+    view.onShow(start);
+    return view;
+};
+
 const options = {
     name: "App",
     notFound: () => ({title: "Not found", content: h("p")}),
@@ -82,9 +88,32 @@ export const followed = [
     building(() => started(async () => textOf(await load()))),
     building(() => started(async () => (await Promise.all([load()])).map(read => read.text))),
     router([route("/followed", () => ({title: () => name.value, content: h("p", () => name.value)}))], options),
+    building(() => shownWith(() => {
+        console.log(once(() => name.value));
+        const listener = () => console.log(name.value, note.text);
+        addEventListener("focus", listener);
+        return () => removeEventListener("focus", listener);
+    })),
+    building(() => shownWith(() => void load().then(read => read.text + name.value))),
+    // Of no view, and made on purpose or by what the user does
+    building(() => h("button", {onclick: () => effect(() => name.value)}, once(() => String(effect(() => name.value).sources.size)))),
 ];
 
 export const unfollowed = [
+    building(() => shownWith(() => console.log(note.text))), // unfollowed
+    building(() => shownWith(() => effect(() => name.value))), // unfollowed
+    building(() => {
+        effect(() => name.value); // unfollowed
+        return h("p");
+    }),
+    building(() => {
+        const view = h("p");
+        view.onShow(() => {
+            document.title = name.value; // unfollowed
+            return () => document.title = name.value;
+        });
+        return view;
+    }),
     router([route("/title", () => ({title: name.value, content: h("p")}))], options), // unfollowed
     router([route("/content", () => ({title: null, content: h("p", name.value)}))], options), // unfollowed
     router([route("/outer/*", context => ({title: null, content: h("p", router([

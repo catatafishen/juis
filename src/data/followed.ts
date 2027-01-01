@@ -2,6 +2,7 @@ import {batch, computed, signal} from "../core/signals.ts";
 import {NotFoundError} from "./adapter.ts";
 import {loadFailed} from "./failures.ts";
 import type {AnyEntity, EntityObject, IdOf, ReadOnlyModel} from "./model.ts";
+import {again, type KeepingUp} from "./query.ts";
 
 /**
  * One entity that is kept up to date while its owner is shown, made by {@link ReadOnlyModel.follow}. It is fetched
@@ -17,7 +18,8 @@ export class Followed<T extends AnyEntity> {
     #lastRequest = 0;
     #lastId: IdOf<T> | undefined;
 
-    constructor(model: ReadOnlyModel<T>, id: () => IdOf<T> | undefined, owner: { effect(body: () => void): unknown }) {
+    constructor(model: ReadOnlyModel<T>, id: () => IdOf<T> | undefined, owner: { effect(body: () => unknown): unknown },
+                keepingUp: KeepingUp = {}) {
         const isMissing = signal<IdOf<T> | undefined>(undefined);
         this.#value = computed(() => {
             const wanted = id();
@@ -30,7 +32,7 @@ export class Followed<T extends AnyEntity> {
             const {$isDeleted, $isGone} = entity as unknown as EntityObject;
             return entity.isLoaded && !$isDeleted && !$isGone ? entity : undefined;
         });
-        owner.effect(() => {
+        const keepUp = () => {
             const wanted = id();
             model.revision.track();
             this.#reloads.track();
@@ -61,6 +63,10 @@ export class Followed<T extends AnyEntity> {
                     }
                 }
             });
+        };
+        owner.effect(() => {
+            keepUp();
+            return again(keepingUp);
         });
     }
 

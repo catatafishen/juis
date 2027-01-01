@@ -194,6 +194,32 @@ test("what is followed can be fetched again, and waits for its page to be shown"
     root.destroy();
 });
 
+test("with reloadOnReturn a list and what is followed are fetched again when the user comes back, and once at first", async () => {
+    adapter.list = async model => {
+        calls.push(`list ${model.name}`);
+        return {rows: [], total: 0};
+    };
+    const page = h("div");
+    const query = new Query(Customer, () => ({}), page, {reloadOnReturn: true});
+    const followed = Customer.follow(() => 73, page, {reloadOnReturn: true});
+    new Query(Item, () => ({}), page);
+    const root = Component.mount(h("div", page));
+    await wait();
+    assert.deepEqual(calls.splice(0).sort(), ["get Customer", "list Customer", "list Item"]);
+    const rows = query.rows.value;
+    for (const _ of ["first", "second"]) {
+        root.detach(page);
+        await wait();
+        assert.deepEqual(calls, []);
+        root.add(page);
+        // What was there is shown until the answer is here
+        assert.deepEqual([query.loading.value, query.isAnswered.value, query.rows.value, followed.loading.value], [true, true, rows, true]);
+        await wait();
+        assert.deepEqual(calls.splice(0).sort(), ["get Customer", "list Customer"]);
+    }
+    root.destroy();
+});
+
 test("what the user types while a hook waits is neither blamed on the hook nor lost", async () => {
     const customer = Customer.ingest({id: 1, name: "old", note: null});
     Customer.beforeSave = async (entity, saving) => {

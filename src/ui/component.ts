@@ -1,5 +1,5 @@
 import {Emitter} from "../core/events.ts";
-import {buildingLater, Effect, once, type Reactive, refuseInComputed, type Schedule, throwAny, untracked, viewsAre} from "../core/signals.ts";
+import {belongsToBuild, buildingLater, Effect, type Reactive, refuseInComputed, type Schedule, throwAny, untracked, viewsAre} from "../core/signals.ts";
 
 type Tag = keyof HTMLElementTagNameMap;
 /** A tag name, optionally followed by css classes: `"div.field.is-horizontal"`. */
@@ -191,8 +191,9 @@ export const keptByCaller = <T>(make: () => T): T => makeFor(undefined, make);
 
 /**
  * An element together with the components inside it. A component keeps working while it is not in the document: it
- * can be taken out and put back, and its effects wait meanwhile and catch up when it is shown again. Only
- * {@link destroy} ends it, and a component is destroyed with the one it was last added to.
+ * can be taken out and put back, and its effects wait meanwhile and catch up when it is shown again. What an effect
+ * returned a function for is undone meanwhile. Only {@link destroy} ends it, and a component is destroyed with the
+ * one it was last added to.
  */
 export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
     readonly el: E;
@@ -211,7 +212,8 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
      * the value while the limits do not let it be shown.
      */
     #choice: { readonly missing: string | undefined; readonly shown: string } | undefined;
-    #attached = false;
+    /** Undefined until it is shown for the first time, and false once it was left. */
+    #attached: boolean | undefined;
     #destroyed = false;
 
     constructor(element: E | TagSpec) {
@@ -233,7 +235,7 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
     }
 
     get attached(): boolean {
-        return this.#attached;
+        return !!this.#attached;
     }
 
     get destroyed(): boolean {
@@ -311,9 +313,13 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
     }
 
     /**
-     * An effect that belongs to this component: it waits while the component is not shown and ends with it. With a
-     * schedule it catches up when the schedule says so, which is for effects that are costly to run. Of a component
-     * that was destroyed, as while something was waited for, it runs this once and has ended then.
+     * An effect that belongs to this component: it waits while the component is not shown and ends with it. What it
+     * returns, if that is a function, undoes what it did: before it runs again, when it ends, and each time the
+     * component is taken from the page. It then runs again when the component is shown again, so what it did to the
+     * whole page, as its background, does not stay behind for the next view.
+     *
+     * With a schedule it catches up when the schedule says so, which is for effects that are costly to run. Of a
+     * component that was destroyed, as while something was waited for, it runs this once and has ended then.
      */
     effect(body: () => unknown, schedule?: Schedule): Effect {
         const effect = new Effect(body, schedule);
@@ -321,14 +327,21 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
             effect.dispose();
             return effect;
         }
-        if (!this.#attached) {
+        if (this.#attached === false) {
+            // As after something was waited for, when the user has gone on to another view
+            effect.leave();
+        } else if (!this.#attached) {
             effect.pause();
         }
         (this.#effects ??= []).push(effect);
         return effect;
     }
 
-    /** Runs `cleanup` when the component is destroyed, and at once if it was already. */
+    /**
+     * Runs `cleanup` when the component is destroyed, and at once if it was already: for what belongs to the component
+     * alone, as an observer of its element. The view of a route is kept when it is left, and destroyed only when its
+     * router is. What must not last behind another view is undone by what {@link effect} or {@link onShow} returned.
+     */
     onDestroy(cleanup: () => void): void {
         if (this.#destroyed) {
             cleanup();
@@ -338,15 +351,18 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
     }
 
     /**
-     * Runs `start` each time the component is shown, at once if it is shown now, and what `start` returns when it is
-     * taken from the page or destroyed: for what must not go on behind a view that is kept but not shown, such as a
-     * timer or a listener of the window. An effect only waits then, and cleans up when it runs again or ends. Nothing
-     * that `start` reads is followed, and it is no part of a build.
+     * Runs `start` once each time the component is shown, at once if it is shown now, and what `start` returns when it
+     * is taken from the page or destroyed: for what must not go on behind a view that is kept but not shown, such as a
+     * timer or a listener of the window. The component is in the document by then.
+     *
+     * Nothing that `start` reads is followed, so the read rule holds in it as it does in a build: what depends on a
+     * value that can change is an {@link effect}, and a value as it is now is read in `once`.
      */
     onShow(start: () => unknown): void {
         if (this.#destroyed) {
             return;
         }
+        const isBuild = belongsToBuild();
         let running: { stop?: unknown } | undefined;
         const end = ({stop}: { stop?: unknown }) => {
             if (typeof stop === "function") {
@@ -358,9 +374,9 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
                 return;
             }
             const started: { stop?: unknown } = running = {};
-            once(() => {
+            buildingLater(() => {
                 started.stop = start();
-            });
+            }, isBuild);
             // It may have been taken from the page by what `start` did, as by going to another address
             if (running !== started) {
                 end(started);
@@ -627,15 +643,19 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
         }
     }
 
-    #setAttached(attached: boolean): void {
-        if (attached === this.#attached || this.#destroyed) {
+    /** Takes over whether the component that this one is in is shown. */
+    #setAttached(around: boolean | undefined): void {
+        const before = this.#attached;
+        // One that was shown somewhere is left when it is put into what was not shown yet
+        const attached = around ?? (before === undefined ? undefined : false);
+        if (attached === before || this.#destroyed) {
             return;
         }
         this.#attached = attached;
         // All of it is shown or taken out, also when something of it fails
-        let failures = doForEach(this.#effects, effect => attached ? effect.resume() : effect.pause());
+        let failures = doForEach(this.#effects, effect => attached ? effect.resume() : effect.leave());
         failures = doForEach(this.#children, child => child.#setAttached(attached), failures);
-        failures = doForEach(attached ? this.#shows : this.#leaves, step => step(), failures);
+        failures = doForEach(attached ? this.#shows : before ? this.#leaves : undefined, step => step(), failures);
         throwFailures(failures, "parts of a view");
     }
 }

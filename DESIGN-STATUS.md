@@ -7,6 +7,30 @@ This file tracks which parts of the interface are settled, and what has to be de
 released. A change to something under "Settled" needs a reason that came up in use. Update this file
 in the change that settles or reopens something.
 
+## What the beta promises
+
+JuiS 2 is a beta since 2.0.0-beta.0. An application names an exact release, so nothing changes under it.
+
+**What stays as it is.** An application is mostly written with these. Most of them are in use in all three applications,
+`ReadOnlyModel` and `Model.follow` in two, and presentation and texts in one. They are changed only
+for an error that cannot be put right in another way, and the notes of the release then say what to write instead:
+
+- signals, `Component`, `h`, `each`, `keyed`, `once` and the read rule;
+- `Model` and `ReadOnlyModel`, their fields and filters, `Ref`, `Query` and `Model.follow`;
+- `create`, `save`, `saveChange`, `delete` and actions, and the operations of an adapter;
+- routes, links, and a view as `{title, content}`;
+- `present` and what asks for it, and `lexicon`.
+
+**What may still change before 2.0**, as it is only days old or in use in one application:
+
+- what happens when a view is left and comes back: what an effect returned, `onShow`, `onLeave`, `reloadOnReturn`;
+- where the page is scrolled to and what gets the focus: `isReady`, `currentHash`;
+- how it is declared what a write changes: `basedOn`, `affectsListsOf`, `affects`;
+- the OData adapter.
+
+It becomes 2.0 when the three applications have been in normal use for some weeks without a change to one of these that
+breaks them.
+
 ## Settled
 
 Documented as they are when the documentation is written.
@@ -21,6 +45,15 @@ Documented as they are when the documentation is written.
 - **The build vocabulary**: an author has `once` in a build and `untracked` in an effect. `once` gives values and
   refuses to give a view. A free `effect()` lives as long as the program and is an error while a view is built,
   where `component.effect()` is meant.
+- **Leaving a view**: the router keeps it, and its effects wait. What an effect returned, it also runs when its view is
+  left, and the effect then runs again when the view is shown. Before, it only waited, and what it had done to the page
+  around it stayed there on the next one. Two applications had to put a free `effect` into `onShow` for that, and one
+  had undone it in `onDestroy`, which for a routed view hardly ever runs. Most effects return nothing and only wait, as
+  before. `onShow` runs once each time and follows nothing, so the read rule holds in it. It was weighed whether it
+  should follow what it reads, as an effect does. Of the sixteen in the applications one read anything, and that one
+  would have broken, as it does something once. Held to the rule, it can still be made to follow later. `reloadOnReturn`
+  is an option of `Query` and `Model.follow` and not the default, as most of what is shown is changed only from here, and
+  a page with ten lists would ask for them all at each return.
 - **The public surface**: the entry points `juis/core`, `juis/ui`, `juis/data`, `juis/present`, `juis/i18n` and
   `juis/adapters/odata`,
   and nothing else can be imported. Reactive primitives are made by factories and their classes are types only;
@@ -79,7 +112,7 @@ Documented as they are when the documentation is written.
   nothing else, each of the kind that the type of the property asks for: a text as `"string"`, a `Date` as a date or
   a timestamp, an entity as `{to}`, a list of entities as `{to, many: true}`, anything else as JSON.
 - **The read check**: `checkReads` reports each read with every call on one way from a build to it, and names every
-  build that reaches it.
+  build that reaches it. It also reports a free `effect(…)` in a build or in what `onShow` starts.
 - **The package**: `npm run build` in the package emits `dist` with `.js`, `.d.ts` and source maps, and the package
   ships `dist` and `src`. Each entry point gives the built file, and its source under the condition `juis-source`.
   The read check is the command `juis-check-reads`: it adds that condition to the program of the application, so it
@@ -133,6 +166,9 @@ Each of these would have been a breaking change after a release.
 ## Next
 
 Additions and internal work that break nothing.
+
+- An action that says that it leaves its own entity as it is, as making an invoice for an application does. The entity and
+  its lists are fetched again now, for nothing. One action of the applications would use it.
 
 - The first release to npm, under a name that is free there: `juis` is taken.
 - Optional generic components (table, form, entity page) as a separate entry point of the package.

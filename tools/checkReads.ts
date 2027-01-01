@@ -2,7 +2,8 @@
 /**
  * Finds the values that a view reads while it is built without following them, by reading the program instead of
  * running it: `juis-check-reads [tsconfig.json]`, the command of the package. What JuiS throws for when the view is opened is
- * reported here for every page, form and tab at once, opened or not.
+ * reported here for every page, form and tab at once, opened or not. So is a free `effect(...)` that a view starts while
+ * it is built, or in its `onShow`.
  *
  * It starts at what `building(...)` is given and follows the calls from there. A read is a call of `track` in the
  * signals of JuiS, or a field of an entity. What is handed to an effect, a computed value or an element as a
@@ -81,7 +82,7 @@ const SOURCE_CONDITION = "juis-source";
 const SIGNALS = `${JUIS}core/signals.ts`;
 const MODEL = `${JUIS}data/model.ts`;
 /** The functions of the signals that say what a build is. */
-const SPECIAL = ["once", "runTracked", "track", "building", "buildingLater"] as const;
+const SPECIAL = ["once", "runTracked", "track", "building", "buildingLater", "effect"] as const;
 /** Methods of arrays and texts that call what they are given before they return. */
 const CALLS_AT_ONCE = new Set(["map", "forEach", "filter", "flatMap", "some", "every", "find", "findIndex", "findLast",
     "findLastIndex", "reduce", "reduceRight", "sort", "toSorted", "from", "replace", "replaceAll"]);
@@ -119,6 +120,9 @@ interface Flow {
 
     reads(site: Node): void;
 
+    /** A free effect is made, which is not of any view. */
+    startsEffect(site: Node): void;
+
     calls(target: Made | Class, site: Node): void;
 
     /** A function that is written where it is called, as the one of `map`. */
@@ -133,10 +137,12 @@ interface Flow {
 }
 
 export interface Finding {
-    /** The file and the line of the read. */
+    /** A value that is read and not followed, or a free `effect(...)`, which does not end with the view. */
+    kind: "read" | "effect";
+    /** The file and the line of it. */
     at: string;
     what: string;
-    /** One way from a build to the read: where the build starts, and every call on the way. */
+    /** One way from a build to it: where the build starts, and every call on the way. */
     chain: string[];
     /** Where every build starts that the read is reached from: a read in a shared part is reached from many. */
     builds: string[];
@@ -146,7 +152,10 @@ const SEED = "seed ";
 
 const ignore = (): void => undefined;
 const walkingNothing = (): Flow =>
-    ({stopped: false, reads: ignore, calls: ignore, inline: ignore, callsSlot: ignore, defers: ignore, buildsLater: ignore});
+    ({
+        stopped: false, reads: ignore, startsEffect: ignore, calls: ignore, inline: ignore, callsSlot: ignore,
+        defers: ignore, buildsLater: ignore,
+    });
 
 const fileOf = (node: Node): string => node.getSourceFile().fileName;
 const keyOf = (node: Node): string => `${fileOf(node)}:${node.pos}:${node.end}:${node.kind}`;
@@ -705,6 +714,9 @@ class ReadCheck {
             flow.reads(node);
             return;
         }
+        if (special === "effect") {
+            flow.startsEffect(node);
+        }
         const ours = !!declaration && this.#inProject(declaration);
         const target = ours && (isClass(declaration) || (isMade(declaration) && declaration.body)) ? declaration : undefined;
         const handing = this.#handingOf(node, callee, special, target, ours);
@@ -886,10 +898,11 @@ class ReadCheck {
         }
         const flow: Flow = {
             stopped: false,
-            reads: site => this.#report(site, chain, id),
+            reads: site => this.#report("read", site, chain, id),
+            startsEffect: site => this.#report("effect", site, chain, id),
             calls: (target, site) => {
                 if (this.#readsInJuis(target)) {
-                    this.#report(site, chain, id);
+                    this.#report("read", site, chain, id);
                 }
                 this.#build(target, [...chain, site], id);
             },
@@ -923,6 +936,7 @@ class ReadCheck {
         const flow: Flow = {
             stopped: false,
             reads: ignore,
+            startsEffect: ignore,
             calls: target => this.#part(target, chain, id),
             inline: literal => this.#walkFunction(literal, flow),
             callsSlot: (slot, site) => {
@@ -961,7 +975,7 @@ class ReadCheck {
         }
     }
 
-    #report(site: Node, chain: Link[], foundIn: string): void {
+    #report(kind: Finding["kind"], site: Node, chain: Link[], foundIn: string): void {
         if (inJuis(site)) {
             return;
         }
@@ -972,12 +986,12 @@ class ReadCheck {
             known.foundIn.add(foundIn);
         } else {
             const links = chain.map(link => typeof link === "string" ? link : this.#where(link));
-            this.#findings.set(at + what, {finding: {at, what, chain: links, builds: []}, foundIn: new Set([foundIn])});
+            this.#findings.set(at + what, {finding: {kind, at, what, chain: links, builds: []}, foundIn: new Set([foundIn])});
         }
     }
 }
 
-/** The reads that are not followed in the program of a `tsconfig.json`, each with the way from a build to it. */
+/** What breaks the read rule in the program of a `tsconfig.json`, each with the way from a build to it. */
 export function unfollowedReads(configFile: string): Finding[] {
     const config = path.resolve(configFile);
     const root = path.dirname(config);
@@ -1015,10 +1029,18 @@ if (process.argv[1] && import.meta.filename === realpathSync(process.argv[1])) {
         console.log(`${at}  ${what.slice(0, 80)}\n    built from ${chain.join("\n            > ")}`
             + (others.length > 0 ? `\n    and from ${others.join(", ")}` : ""));
     }
+    const reads = findings.filter(({kind}) => kind === "read").length;
+    if (reads > 0) {
+        console.log(`\n${reads} values are read while a view is built, or in what its onShow(...) starts, where nothing runs `
+            + "again when they change. Read each where it is shown, in a function child, an effect or a computed value, or say "
+            + "that the value as it is now is meant: once(() => entity.name).");
+    }
+    if (findings.length > reads) {
+        console.log(`\n${findings.length - reads} effects are made with effect(...) while a view is built, or in what its `
+            + "onShow(...) starts, and do not end with the view. Make each with component.effect(...): what it returns runs "
+            + "when the view is left too.");
+    }
     if (findings.length > 0) {
-        console.log(`\n${findings.length} values are read while a view is built, where nothing runs again when they change. `
-            + "Read each where it is shown, in a function child, an effect or a computed value, or say that the value "
-            + "as it is now is meant: once(() => entity.name).");
         process.exitCode = 1;
     }
 }

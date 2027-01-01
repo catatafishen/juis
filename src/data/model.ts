@@ -5,6 +5,7 @@ import {loadFailed} from "./failures.ts";
 import {type Filter, infoOf} from "./filter.ts";
 import {Followed} from "./followed.ts";
 import type {Json, JsonObject} from "./json.ts";
+import type {KeepingUp} from "./query.ts";
 
 /**
  * What tells the entities of a model apart: the number of a row, or a text where the server has a key instead, as a
@@ -2130,8 +2131,8 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
      * for a list. The function follows what it reads, and gives undefined while there is nothing to fetch yet.
      * `const nation = Nation.follow(() => id, page)`, and in a function `nation.value?.name`.
      */
-    follow(id: () => IdOf<T> | undefined, owner: { effect(body: () => void): unknown }): Followed<T> {
-        return new Followed(this, id, owner);
+    follow(id: () => IdOf<T> | undefined, owner: { effect(body: () => unknown): unknown }, keepingUp?: KeepingUp): Followed<T> {
+        return new Followed(this, id, owner, keepingUp);
     }
 
     /** Asks the server for the entity once, also when it is loaded already. To keep it up to date, see {@link follow}. */

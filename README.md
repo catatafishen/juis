@@ -8,9 +8,76 @@ JuiS is written to make mistakes hard. What can be checked by the compiler is; w
 runs throws with a message that says what to write instead; and one kind of mistake, a view that shows a stale
 value, is also found by a static check without opening the view.
 
-> **Status: 2.0 alpha.** The interface is settled (see [DESIGN-STATUS.md](DESIGN-STATUS.md)) but not released, and
-> the package is not on npm yet. This is a rewrite that replaces `juis-commons`, `juis-router` and
-> `juis-components`.
+> **Status: 2.0 beta.** What an application is mostly written with stays as it is from here: signals, components, models,
+> queries, saving, routes, presentation and texts. A few newer parts may still change before 2.0, and
+> [DESIGN-STATUS.md](DESIGN-STATUS.md#what-the-beta-promises) names them. The package is not on npm yet. This is a
+> rewrite that replaces `juis-commons`, `juis-router` and `juis-components`.
+
+## When JuiS is a good choice
+
+JuiS is for applications in which people work with data that a server keeps: administration, invoices and stock, planning,
+a back office, a game whose world is on the server. Three applications are written on it, with about 39 000 lines of
+TypeScript between them: one for invoices, tickets and stock, one strategy game, and one for listening to audiobooks
+together.
+
+**What it is good at**
+
+- **The same data in many places.** An invoice is one object, however many lists, pages and menus show it. Change it in
+  one and the others show that, with no cache keys to choose and no answer to throw away by hand.
+- **Long sessions.** A page that the user leaves is kept with its open forms, and a change touches only the texts and
+  attributes that read it.
+- **Forms and decisions.** An entity knows what is not saved, a save sends only what changed, saves of one entity take
+  turns, and a decision that the server refuses is taken back.
+- **Mistakes that show early.** Most do not compile. The rest throw with a message that says what to write instead, and
+  the [read check](#the-read-check) finds a stale value on pages that nobody has opened. That helps a coding agent as
+  much as a person.
+- **Little to carry.** It has no dependencies and no compiler of its own. Signals, components and the router are 8 kB
+  (minified and gzipped), and 23 kB with the data layer, presentation and texts.
+
+**When to take something else**
+
+- **The first page has to be there at once or be found by search engines**, as in a shop, a blog or a news site. JuiS
+  builds its pages in the browser only and cannot render on a server.
+- **You want ready-made parts.** There are no tables, dialogs or date pickers, and no libraries that bring them. The
+  markup and the stylesheet are yours.
+- **You need a track record or people who know it already.** It is a beta with one maintainer.
+- **The application has to work offline, or several people edit one document at the same time.** JuiS keeps no data in
+  the browser between visits, and does not merge edits.
+- **A list shows thousands of rows at once.** Each row gets its elements, seen or not. Ask for fewer, and for
+  [more](#data) when the user wants them.
+- **Several applications share a page**, or the code is not TypeScript: there is one adapter and one language for each
+  page, and much of what JuiS checks is in the types.
+
+### Compared with other frameworks
+
+As of January 2027:
+
+|                                | JuiS                            | React                            | Vue                               | Angular                             | Svelte                   | Solid                 |
+|--------------------------------|---------------------------------|----------------------------------|-----------------------------------|-------------------------------------|--------------------------|-----------------------|
+| **What a change runs**         | The function that read it       | The component and those in it, unless memoized | The component that read it | The template that read it | The place that read it   | The place that read it |
+| **Written as**                 | TypeScript                      | JSX                              | Templates or JSX                  | Templates                           | Its own file format      | JSX                   |
+| **Data of the server**         | Models, one object per entity   | A library, as TanStack Query     | A library                         | `httpResource`, one answer per request | A library, or SvelteKit | Async values, or a library |
+| **A view that is left**        | Kept                            | Removed, or kept in `<Activity>` | Removed, or kept in `<KeepAlive>` | Removed, or kept by a strategy of the router | Removed         | Removed               |
+| **Rendering on the server**    | No                              | Yes                              | Yes                               | Yes                                 | Yes                      | Yes                   |
+| **Libraries and people**       | Hardly any                      | The most                         | Many                              | Many                                | Many                     | Fewer                 |
+
+- **Solid** is the closest. It is built on signals too, and [Solid 2.0](https://github.com/solidjs/solid/blob/main/documentation/solid-2.0/MIGRATION.md)
+  warns in development about a value that a component reads where nothing follows it. JuiS throws for that, and finds it
+  without opening the page. Solid has JSX, rendering on the server and far more users. JuiS has models, forms over them
+  and pages that are kept.
+- **React** is the safe choice where many people will work on it or much is to come from libraries. A component
+  function there runs again and again, and the rules of hooks come from that. In JuiS it runs once, so there is
+  nothing to memoize and there are no lists of dependencies.
+- **Vue** and **Svelte** are pleasant for pages that are written as markup, and have a path to rendering on the server.
+  Svelte [warns](https://svelte.dev/docs/svelte/compiler-warnings#state_referenced_locally) about some of the reads that
+  JuiS refuses.
+- **Angular** also brings the router, the forms and the requests along, and is made for large teams. It is much larger,
+  and what it fetches is the answer to a request and not an entity.
+- **TanStack Query**, in any of these, keeps each answer under a key. An invoice in two answers is two objects, as it has
+  [no normalized cache](https://tanstack.com/query/latest/docs/framework/react/comparison), and after a write you say which
+  keys are out of date. It fetches again by itself when a view or the window comes back. JuiS keeps one object, fetches
+  again what was [declared](#what-is-fetched-again-after-a-write) to depend on the write, and does so on coming back where
+  [it is asked to](#the-life-of-a-routed-view).
 
 ## Install
 
@@ -18,7 +85,7 @@ Until it is on npm, install the built package of a [release](https://github.com/
 its address:
 
 ```sh
-npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.24/juis-2.0.0-alpha.24.tgz
+npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-beta.0/juis-2.0.0-beta.0.tgz
 ```
 
 npm 12 fetches from an address outside the registry only where a project asks for it: put `allow-remote=root` in
@@ -85,8 +152,10 @@ does not hold in an event handler or after an `await`, which are not part of the
   of it, from what was read.
 - `untracked(() => …)` does something inside an effect without following what it reads. In a build it changes nothing:
   there `once` is meant. One signal or computed value is read so with `total.peek()`.
-- `component.effect(…)` is the effect of a view: it waits while the view is not shown and ends with it. A free
-  `effect(…)` lives as long as the program and is refused while a view is built.
+- `component.effect(…)` is the effect of a view: it waits while the view is not shown and ends with it. What it returns
+  undoes what it did, [also when the view is left](#the-life-of-a-routed-view). A free `effect(…)` lives as long as the
+  program and is refused while a view is built.
+- The rule holds in what `component.onShow(…)` starts too, as that runs once each time the view is shown.
 - Structure that depends on a value takes `keyed`, and a list takes `each`:
 
 ```ts
@@ -128,8 +197,8 @@ application:
 npx juis-check-reads tsconfig.json
 ```
 
-It prints each read with the calls that lead from a view to it, and exits with 1 when there are any. It is not a
-proof: a function that is reached through an interface is not followed, functions that are kept in the same option
+It prints each read with the calls that lead from a view to it, and each free `effect(…)` that a view starts, and exits
+with 1 when there are any. It is not a proof: a function that is reached through an interface is not followed, functions that are kept in the same option
 or hook are judged together, and what it lets through is still caught when the view is built. Run it next to the
 type check.
 
@@ -214,8 +283,9 @@ async function billed(contact: Contact): Promise<void> {
   `Action`.
 
 A `Query` is a list that follows its options. It fetches again when the options change, when an entity of the
-model is created or deleted, and when the application says that the server has others now. It takes its owner, in whose effect it fetches: it fetches while the owner is shown
-and ends with it.
+model is created or deleted, and when the application says that the server has others now. It takes its owner, in whose
+effect it fetches: it fetches while the owner is shown and ends with it. With `{reloadOnReturn: true}` after the owner it
+also fetches again each time the user comes back.
 
 ```ts
 function unpaidBills(since: Date): Component {
@@ -327,7 +397,8 @@ page.add(h("p", () => summary.value ? `${summary.value.unpaid} unpaid` : "…"))
 ```
 
 `value` is undefined until the entity is here, and when the server does not have it, which is an answer and no error:
-`loading` is then false. It is never the one of an earlier id. `loading` and `error` are there as on a `Query`.
+`loading` is then false. It is never the one of an earlier id. `loading` and `error` are there as on a `Query`, and it
+takes `{reloadOnReturn: true}` after the owner too.
 
 #### What is fetched again after a write
 
@@ -699,23 +770,40 @@ export default function customer(context: RouteContext<"/customers/:id/*">): Rou
   function: `rest()` for what follows the route, `currentQuery.value.get("tab")` for a parameter after the
   `?`, and `currentHash.value` for what follows the `#`. The query is no part of the path: `navigate("/bills?tab=open")` shows the view of `/bills`, and every place
   that read `currentQuery` runs again.
-- **Leaving, coming back and ending.** The effects of a view wait while it is out of the page. What an effect started
-  goes on, as it cleans up only when it runs again or ends. So what must not go on behind another page is started in
-  `component.onShow(…)`, which runs each time the view is shown. What it returns runs when the view is left:
+- **Leaving and coming back.** The effects of a view wait while it is out of the page, and catch up when it is shown
+  again. An effect that did something to the page around it, or started something, returns a function that undoes it.
+  That runs before the effect runs again, when it ends, and when the view is left. Shown again, the effect does it anew:
 
   ```ts
+  page.effect(() => {
+      document.body.classList.toggle("is-paid", bill.paid);
+      return () => document.body.classList.remove("is-paid");
+  });
   page.onShow(() => {
       const timer = setInterval(showTime, 1000);
       return () => clearInterval(timer);
   });
   ```
 
-  `component.onLeave(…)` runs each time the view is taken out of the page, and `component.onDestroy(…)` when it ends,
-  which for a routed view is when its router ends.
+  | What is done                                                         | Goes in                | What it returns runs          |
+  |----------------------------------------------------------------------|------------------------|-------------------------------|
+  | Something that follows a value                                       | `component.effect(…)`  | before it runs again, and when the view is left |
+  | Something that starts when the view is shown and follows nothing: a timer, a listener of the window | `component.onShow(…)` | when the view is left |
+  | Something at leaving only, as closing a dialog                       | `component.onLeave(…)` |                               |
+  | The end of what belongs to the component alone, as an observer of its element | `component.onDestroy(…)` |                    |
+
+  **`onDestroy` is not for leaving.** A routed view is kept, and ends only when its router does. What is undone there
+  stays behind on every page that the user goes to.
 - **Up to date when the user comes back.** A view that is shown again has what it had, unless something has been written
-  here that it is based on. Where others change it meanwhile, have it fetched again: `page.onLeave(() => query.reload())`.
-  Nothing is asked while the page is away, and it is asked once when it is shown again. What `Model.follow` gives has a
-  `reload()` too.
+  here that it is based on. Where others change it meanwhile, ask for it to be fetched again:
+
+  ```ts
+  new Query(Bill, () => ({maxRows: 50}), page, {reloadOnReturn: true});
+  Bill.follow(() => 7, page, {reloadOnReturn: true});
+  ```
+
+  What was there is shown until the answer is here, and nothing is asked while the page is away. To fetch again at any
+  other time, both have `reload()`.
 - **A module that could not be fetched.** A `lazyRoute` shows `loading()` while its module is fetched and
   `error(…)` when that fails. A failed view is not kept, so the next visit tries again.
 
@@ -751,7 +839,8 @@ npm run build    # dist: .js, .d.ts and source maps, also made by npm pack
 ```
 
 CI runs the check and the tests on every push and pull request. A release is a tag: set the version in
-`package.json`, commit, and push the tag `v<version>`. CI then attaches the packed package to a GitHub release.
+`package.json`, commit, and push the tag `v<version>`. CI then attaches the packed package to a GitHub release, whose
+notes are the messages of the commits since the one before. So a message says what changes for applications.
 
 [DESIGN-STATUS.md](DESIGN-STATUS.md) tracks what of the interface is settled and why.
 

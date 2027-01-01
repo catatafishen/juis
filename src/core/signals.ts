@@ -28,7 +28,7 @@ const pendingEffects = new Set<Effect>();
 export function readUntracked(name?: () => string): void {
     if (isBuilding) {
         const what = name ? `${name()}, a value that can change,` : "A value that can change";
-        reportMisuse(new Error(`${what} was read while a view was built, where nothing `
+        reportMisuse(new Error(`${what} was read while a view was built, or in what its onShow(...) starts, where nothing `
             + "runs again when it changes: the view would go on showing what the value was. Read it where it is "
             + "shown, in a function child, an effect or a computed value, as in h(\"span\", () => entity.name). "
             + "Where the value as it is now is what is meant, say so: once(() => entity.name). "
@@ -261,6 +261,10 @@ export class Effect implements Subscriber {
     readonly #belongsToBuild = isPartOfBuild;
     #cleanup: Cleanup | undefined;
     #paused = false;
+    /** Whether it was left, and not only paused: what it does from then on is undone at once. */
+    #left = false;
+    /** Whether what it did was undone when it was left, so that it has to run again, whatever has changed. */
+    #undone = false;
     #stale = false;
     #disposed = false;
 
@@ -311,14 +315,19 @@ export class Effect implements Subscriber {
         if (this.#disposed) {
             return;
         }
-        const cleanBefore = this.#cleanup;
-        this.#cleanup = undefined;
-        cleanBefore?.();
+        this.#cleanUp();
         unsubscribe(this);
         this.#stale = false;
+        this.#undone = false;
         const cleanup = runTracked(this, this.#body, false, this.#belongsToBuild);
         // An arrow function with an expression body returns whatever the expression gives, which is no cleanup
         this.#cleanup = typeof cleanup === "function" ? cleanup as Cleanup : undefined;
+        // What it did may have ended it or had its view left, as by going to another address
+        if (this.#disposed) {
+            this.dispose();
+        } else if (this.#left) {
+            this.leave();
+        }
     }
 
     /** A paused effect keeps its dependencies but waits with running again until it is resumed. */
@@ -326,9 +335,26 @@ export class Effect implements Subscriber {
         this.#paused = true;
     }
 
+    /**
+     * Pauses the effect of a view that is left. One that returned a function has done something that must not last
+     * behind another view: it is undone now, and done again on {@link resume}, also when nothing has changed.
+     */
+    leave(): void {
+        this.#paused = true;
+        this.#left = true;
+        if (this.#cleanup) {
+            this.#undone = true;
+            unsubscribe(this);
+            this.#cleanUp();
+        }
+    }
+
     resume(): void {
         this.#paused = false;
-        if (this.#stale) {
+        this.#left = false;
+        if (this.#undone) {
+            this.run();
+        } else if (this.#stale) {
             this.catchUp();
         }
     }
@@ -336,10 +362,17 @@ export class Effect implements Subscriber {
     dispose(): void {
         this.#disposed = true;
         pendingEffects.delete(this);
+        unsubscribe(this);
+        this.#cleanUp();
+    }
+
+    /** What is read while something is undone is read as it is then, wherever that happens: nothing follows it. */
+    #cleanUp(): void {
         const cleanup = this.#cleanup;
         this.#cleanup = undefined;
-        unsubscribe(this);
-        cleanup?.();
+        if (cleanup) {
+            runTracked(undefined, cleanup);
+        }
     }
 }
 
@@ -417,11 +450,14 @@ export const untracked = <T>(body: () => T): T => runTracked(undefined, body, is
  */
 export const building = <T>(make: () => T): T => runTracked(undefined, make, true);
 
+/** Whether what runs now belongs to a view that was built, for {@link buildingLater} when something else runs by then. */
+export const belongsToBuild = (): boolean => isPartOfBuild;
+
 /**
  * Runs `make` for an effect that builds a part of its view later: a build if the view was one. It does not make the
  * effect depend on what `make` reads.
  */
-export const buildingLater = <T>(make: () => T): T => runTracked(undefined, make, isPartOfBuild);
+export const buildingLater = <T>(make: () => T, isBuild = isPartOfBuild): T => runTracked(undefined, make, isBuild);
 
 /**
  * The value as it is now, read on purpose where it is not followed: `once(() => list.code)`. What is made of it
@@ -461,12 +497,13 @@ export const computed = <T>(compute: () => T): Computed<T> => new Computed(compu
 /**
  * An effect that lives as long as the program, or until it is disposed of. `body` may return a function that cleans
  * up before the next run and when the effect ends. An effect of a view is made with `component.effect(...)`, which
- * ends with the component.
+ * ends with the component, and also cleans up when the view is left.
  */
 export function effect(body: () => unknown, schedule?: Schedule): Effect {
     if (isBuilding) {
-        reportMisuse(new Error("effect(...) was called while a view was built. Such an effect never ends. An effect "
-            + "of a view is made with component.effect(...), which ends with the component."));
+        reportMisuse(new Error("effect(...) was called while a view was built, or in what its onShow(...) starts. Such an "
+            + "effect ends with nothing of the view. An effect of a view is made with component.effect(...), which ends with "
+            + "the component. What it returns to undo what it did runs each time the view is left too."));
     }
     return new Effect(body, schedule);
 }

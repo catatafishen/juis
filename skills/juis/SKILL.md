@@ -32,6 +32,11 @@ sources under `node_modules/juis/src` are documented and are the reference.
    `new Table(model, once(() => columnsOf(settings)))`.
 5. **Effects of a view are `component.effect(…)`**, never the free `effect(…)`. Inside an effect, `untracked(() =>
    …)` does something without following what it reads. It changes nothing in a build, where `once` is meant.
+   **What an effect does outside of its own elements, it returns a function to undo**: a class of the body, a timer, a
+   flag in a store. That runs when the view is left too, and the effect runs again when the view is shown again. Do not
+   undo it in `onDestroy`: a routed view is kept when the user leaves it, so that hardly ever runs. What starts when the
+   view is shown and follows nothing, as a listener of the window, goes in `component.onShow(…)`, which returns what stops
+   it. Rule 2 holds in there as well.
 6. **Structure that depends on a value takes `keyed`; a list takes `each`.** The builder gets the key as its
    argument and must not read the value again. A plain function child that builds components is rebuilt whenever
    anything it read changes, including everything read while building them, so use it for text and for choosing
@@ -41,7 +46,8 @@ sources under `node_modules/juis/src` are documented and are the reference.
    **Never make a component in a `computed`**: no view owns it there, so it would never be destroyed. A `computed` gives
    data, and the function child, `keyed` or `each` that reads it makes the component.
 7. **A `Query` takes its owner**, the component that shows the list: `new Query(Model, () => options, owner)`.
-   `Query.fetchedByCaller(…)` is only for a caller that calls `fetch()` in an effect of its own. A fetch of a
+   `Query.fetchedByCaller(…)` is only for a caller that calls `fetch()` in an effect of its own. What others change while
+   the user is on another page takes `{reloadOnReturn: true}` after the owner, as does `Model.follow`. A fetch of a
    query or of `ref.loaded` that fails goes to `onLoadFailure`, which the application sets once: a view does not
    pass `query.error` on to a notice, and reads it only to show the failure in place.
 8. **Field names written in code go through the compiler**: `Model.fields.name`, `Model.fieldAt("a.b")`,
@@ -115,7 +121,7 @@ sources under `node_modules/juis/src` are documented and are the reference.
 
 | The message says                                 | What to do                                                                 |
 |--------------------------------------------------|----------------------------------------------------------------------------|
-| a value was read while a view was built          | Rule 2: make the place a function. Rule 3 only when stale is what is meant |
+| a value was read while a view was built, or in its `onShow` | Rule 2: make the place a function, or `component.effect(…)` for an `onShow`. Rule 3 only when stale is what is meant |
 | `once(...)` gave a view                          | Rule 4: build the view outside of `once`                                   |
 | `effect(...)` was called while a view was built  | Rule 5: `component.effect(…)`                                              |
 | `reload()` on a query that no effect fetches     | Rule 7: give the query its owner                                           |
@@ -305,15 +311,16 @@ h("input", {
 })
 ```
 
-Something that must stop when the view is left or ends:
+Something that a view does to the page around it, and that follows a value. It is undone when the view is left:
 
 ```ts
-component.onLeave(() => camera.stop());
-component.onDestroy(() => socket.close());
+page.effect(() => {
+    document.body.classList.toggle("is-paid", bill.paid);
+    return () => document.body.classList.remove("is-paid");
+});
 ```
 
-Something that runs while the view is shown, as a timer or a listener of the window. Do not start it in an effect, which
-waits while the view is away but does not clean up then:
+Something that runs while the view is shown and follows nothing, as a timer or a listener of the window:
 
 ```ts
 component.onShow(() => {
@@ -322,10 +329,18 @@ component.onShow(() => {
 });
 ```
 
+Something that only happens when the view is left, and the end of what belongs to one component alone:
+
+```ts
+page.onLeave(() => camera.stop());
+chart.onDestroy(() => resized.disconnect());
+```
+
 A list or an entity that others change while the user is on another page, fetched again when they come back:
 
 ```ts
-page.onLeave(() => query.reload());     // also of what Model.follow gives
+new Query(Bill, () => ({maxRows: 50}), page, {reloadOnReturn: true});
+Bill.follow(() => Number(params.id), page, {reloadOnReturn: true});
 ```
 
 ## Before finishing

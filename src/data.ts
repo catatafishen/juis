@@ -21,3 +21,4 @@ export type {
     IdOf, LimitedSpec, ListOptions, Order, Page, PathValue, ReadOnlyEntity, Ref, SaveOptions, Saving, ValueOfKind,
 } from "./data/model.ts";
 export {Query} from "./data/query.ts";
+export type {KeepingUp} from "./data/query.ts";

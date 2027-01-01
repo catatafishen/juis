@@ -190,6 +190,22 @@ function billPage({params}: RouteContext<"/bills/:id">): RoutedView {
     };
 }
 
+/** What a page does besides what it shows, and undoes when it is left. */
+export function billThatIsFollowed(page: Component, camera: { stop(): void }, chart: Component, resized: ResizeObserver): void {
+    const query = new Query(Bill, () => ({maxRows: 50}), page, {reloadOnReturn: true});
+    const followed = Bill.follow(() => 7, page, {reloadOnReturn: true});
+    page.effect(() => {
+        document.body.classList.toggle("is-paid", followed.value?.paid);
+        return () => document.body.classList.remove("is-paid");
+    });
+    page.onShow(() => {
+        const timer = setInterval(() => query.reload(), 1000);
+        return () => clearInterval(timer);
+    });
+    page.onLeave(() => camera.stop());
+    chart.onDestroy(() => resized.disconnect());
+}
+
 export function contacts(): Component {
     const search = signal("");
     const list = h("ul");

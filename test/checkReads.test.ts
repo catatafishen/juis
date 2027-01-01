@@ -14,6 +14,9 @@ test("the reads that nothing follows are found where they stand, and the followe
     const found = findings.map(finding => path.basename(finding.at));
     assert.deepEqual([...new Set(found)].sort(), marked.sort());
 
+    assert.deepEqual([...new Set(findings.filter(({what}) => what.startsWith("effect(")).map(({kind}) => kind))], ["effect"]);
+    assert.ok(findings.filter(({what}) => !what.startsWith("effect(")).every(({kind}) => kind === "read"));
+
     // Every finding says a way to it from a build, and names that build among those that reach it
     assert.deepEqual(findings.filter(({chain, builds}) => !builds.includes(chain[0]!)), []);
     const views = readFileSync(path.join(fixture, "views.ts"), "utf8").split("\n");

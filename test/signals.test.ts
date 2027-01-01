@@ -173,6 +173,80 @@ test("a paused effect runs once on resume, and only if something changed", () =>
     assert.equal(runs, 2);
 });
 
+test("an effect that is left undoes what it did, and does it again on resume, also when nothing changed", () => {
+    const value = signal(1);
+    const log: string[] = [];
+    const handle = effect(() => {
+        const current = value.value;
+        log.push(`do ${current}`);
+        return () => log.push(`undo ${current}`);
+    });
+    handle.leave();
+    handle.leave();
+    value.value = 2;
+    assert.deepEqual(log.splice(0), ["do 1", "undo 1"]);
+    assert.equal(value.subscribers.size, 0);
+    handle.resume();
+    handle.leave();
+    handle.resume();
+    assert.deepEqual(log.splice(0), ["do 2", "undo 2", "do 2"]);
+    handle.leave();
+    handle.dispose();
+    handle.resume();
+    assert.deepEqual(log, ["undo 2"]);
+});
+
+test("an effect that has nothing to undo only waits when it is left", () => {
+    const value = signal(1);
+    let runs = 0;
+    const handle = effect(() => {
+        runs++;
+        void value.value;
+    });
+    handle.leave();
+    handle.resume();
+    assert.equal(runs, 1);
+    handle.leave();
+    value.value = 2;
+    assert.equal(runs, 1);
+    handle.resume();
+    assert.equal(runs, 2);
+    handle.dispose();
+});
+
+test("an effect that is left or ended by what it does undoes that", () => {
+    const log: string[] = [];
+    const isOn = signal(false);
+    for (const end of ["leave", "dispose"] as const) {
+        const handle = effect(() => {
+            if (isOn.value) {
+                log.push("do");
+                handle[end]();
+                return () => log.push(`undo on ${end}`);
+            }
+            return undefined;
+        });
+        isOn.value = true;
+        isOn.value = false;
+        handle.dispose();
+    }
+    assert.deepEqual(log, ["do", "undo on leave", "do", "undo on dispose"]);
+});
+
+test("nothing follows what an effect reads to undo what it did", () => {
+    const [value, other] = [signal(1), signal(1)];
+    const inner = effect(() => () => void other.value);
+    let runs = 0;
+    const outer = effect(() => {
+        runs++;
+        void value.value;
+        inner.leave();
+    });
+    other.value = 2;
+    assert.equal(runs, 1);
+    [inner, outer].forEach(one => one.dispose());
+});
+
 test("an effect that changes a signal makes dependent effects run after it", () => {
     const source = signal(1);
     const doubled = signal(0);

@@ -2,9 +2,23 @@ import {batch, isTracking, misuse, signal, untracked} from "../core/signals.ts";
 import {loadFailed} from "./failures.ts";
 import type {AnyEntity, ListOptions, Page, ReadOnlyModel} from "./model.ts";
 
+/** How a {@link Query}, and what {@link ReadOnlyModel.follow} gives, is kept up to date. */
+export interface KeepingUp {
+    /**
+     * Whether it is fetched again each time the user comes back to the view that it is of: for what others change
+     * meanwhile. What the view had is shown until the answer is here. Without it, only what may be another by what was
+     * written here, or by what `Model.changed` was told, is fetched again.
+     */
+    readonly reloadOnReturn?: boolean;
+}
+
+/** What an effect returns to run again each time its view is shown again: there is something to undo, which is nothing. */
+export const again = ({reloadOnReturn}: KeepingUp): (() => void) | undefined => reloadOnReturn ? () => undefined : undefined;
+
 /**
  * A list of entities that follows its options. It fetches again when the options change, when an entity of the
- * model is created or deleted and when the application says that the server has others now, with aggregates also when one is changed, and an answer that a newer request has
+ * model is created or deleted and when the application says that the server has others now, with aggregates also when
+ * one is changed, and with `reloadOnReturn` when the user comes back to it. An answer that a newer request has
  * overtaken is dropped. A fetch that fails is in {@link error} and is told to what `onLoadFailure` was given, so a
  * view shows it only where it has something of its own to show. It is an effect that fetches again: the one of the
  * owner, or one of the caller around {@link fetch} for a query made with {@link fetchedByCaller}.
@@ -40,10 +54,14 @@ export class Query<T extends AnyEntity> {
      * `options` returns undefined while the list cannot be fetched yet. The query runs in an effect of the `owner`,
      * as the component that shows the list: it fetches while the owner is shown and ends with it.
      */
-    constructor(model: ReadOnlyModel<T>, options: () => ListOptions<T> | undefined, owner: { effect(body: () => void): unknown }) {
+    constructor(model: ReadOnlyModel<T>, options: () => ListOptions<T> | undefined, owner: { effect(body: () => unknown): unknown },
+                keepingUp: KeepingUp = {}) {
         this.#model = model;
         this.#options = options;
-        owner.effect(() => this.fetch());
+        owner.effect(() => {
+            this.fetch();
+            return again(keepingUp);
+        });
     }
 
     /**

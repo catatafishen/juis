@@ -247,9 +247,9 @@ test("what is started when a view is shown is stopped when it is left, each time
     root.add(page);
     assert.deepEqual(log, ["start 1", "stop", "start 2"]);
 
-    // At once in a page that is shown, and it is no part of the build
+    // At once in a page that is shown
     building(() => page.onShow(() => {
-        log.push(`late ${other.value}`);
+        log.push(`late ${once(() => other.value)}`);
         return () => log.push("late stop");
     }));
     page.destroy();
@@ -262,6 +262,91 @@ test("what is started when a view is shown is stopped when it is left, each time
     unseen.onShow(() => () => log.push("never"));
     unseen.destroy();
     assert.equal(log.length, 6);
+    root.destroy();
+});
+
+test("what the onShow of a view reads is held to the read rule, each time it is shown", () => {
+    const name = signal("a");
+    const stale = /was read while a view was built, or in what its onShow\(\.\.\.\) starts/;
+    const root = mounted(h("div"));
+    const page = building(() => h("p"));
+    building(() => page.onShow(() => name.value));
+    assert.throws(() => root.add(page), stale);
+    root.detach(page);
+    assert.throws(() => root.add(page), stale);
+    assert.throws(() => building(() => page.onShow(() => effect(() => name.value))), /effect\(\.\.\.\) was called while .* onShow/);
+
+    // What it starts may read later, as a build may, and so may what stops it
+    const log: string[] = [];
+    let listener = () => {};
+    const fine = building(() => h("p"));
+    building(() => fine.onShow(() => {
+        listener = () => log.push(name.value);
+        return () => log.push(`stop ${name.value}`);
+    }));
+    root.add(fine);
+    listener();
+    fine.destroy();
+    assert.deepEqual(log, ["a", "stop a"]);
+    root.destroy();
+});
+
+test("what an effect of a view did to the whole page is undone while the view is left", () => {
+    const style = document.body.style;
+    const background = signal("red");
+    const isOpen = signal(true);
+    let runs = 0;
+    const form = building(() => keptByCaller(() => h("form")));
+    const dressed = form.add(h("p"));
+    dressed.effect(() => {
+        runs++;
+        style.backgroundColor = background.value;
+        return () => style.backgroundColor = "";
+    });
+    const root = mounted(h("div", () => isOpen.value ? form : null));
+    // Once, though it was built before it was shown
+    assert.deepEqual([style.backgroundColor, runs], ["red", 1]);
+    isOpen.value = false;
+    background.value = "blue";
+    assert.deepEqual([style.backgroundColor, runs], ["", 1]);
+    isOpen.value = true;
+    assert.deepEqual([style.backgroundColor, runs], ["blue", 2]);
+
+    // Of one that is added while the view is left, as after something was waited for
+    isOpen.value = false;
+    form.effect(() => {
+        document.title = "late";
+        return () => document.title = "";
+    });
+    const added = h("i");
+    added.onLeave(() => assert.fail("It was not shown"));
+    added.effect(() => {
+        style.color = "green";
+        return () => style.color = "";
+    });
+    form.add(added);
+    assert.deepEqual([document.title, style.color], ["", ""]);
+    added.destroy();
+    isOpen.value = true;
+    assert.equal(document.title, "late");
+    root.destroy();
+    assert.deepEqual([document.title, style.backgroundColor], ["", ""]);
+    form.destroy();
+});
+
+test("a part that is moved from what is shown into what is not yet is left, and shown with that", () => {
+    const log: string[] = [];
+    const part = h("b");
+    part.onShow(() => {
+        log.push("show");
+        return () => log.push("leave");
+    });
+    const [root, next] = [mounted(h("div", part)), h("p")];
+    next.add(part);
+    assert.deepEqual(log, ["show", "leave"]);
+    assert.equal(part.attached, false);
+    root.add(next);
+    assert.deepEqual(log, ["show", "leave", "show"]);
     root.destroy();
 });
 
