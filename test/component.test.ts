@@ -1,7 +1,7 @@
 import "./dom.ts";
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {building, effect, once, onMisuse, signal, untracked} from "../src/core/signals.ts";
+import {building, computed, effect, once, onMisuse, signal, untracked} from "../src/core/signals.ts";
 import {eventType} from "../src/core/events.ts";
 import {Component, each, h, keptByCaller, keyed} from "../src/ui/component.ts";
 
@@ -55,6 +55,35 @@ test("what is built reads a value that can change where it is followed, or once,
     const count = signal(0);
     building(() => count.update(value => value + 1));
     assert.equal(count.peek(), 1);
+});
+
+test("a component is not made in a computed value, where no view would destroy it", () => {
+    const isPaid = signal(false);
+    const refused = /A component was made in a computed value/;
+    const label = computed(() => isPaid.value ? h("b", "Paid") : null);
+    const view = mounted(h("div", () => label.value));
+    assert.throws(() => isPaid.value = true, refused);
+    // Not following what is read there makes no difference, nor does a view that is built
+    assert.throws(() => computed(() => untracked(() => h("b"))).value, refused);
+    assert.throws(() => building(() => h("div", () => computed(() => h("b")).value)), refused);
+    view.destroy();
+
+    const reported: Error[] = [];
+    onMisuse(problem => reported.push(problem));
+    const menu = computed(() => h("ul", h("li", "Bills"), h("li", "Tickets")));
+    assert.equal(menu.value.el.textContent, "BillsTickets");
+    onMisuse(problem => {
+        throw problem;
+    });
+    assert.equal(reported.length, 1);
+
+    // What a function child makes of a computed value is its own, also when it is made while that is read
+    const names = computed(() => isPaid.value ? ["a", "b"] : ["a"]);
+    const list = mounted(h("div", () => h("b", names.value.length), each(() => names.value, name => h("i", name))));
+    const before = list.el.querySelector("b");
+    isPaid.value = false;
+    assert.equal(list.el.textContent, "1a");
+    assert.equal(before?.isConnected, false);
 });
 
 test("h creates an element with classes, attributes, listeners and children", () => {

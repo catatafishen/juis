@@ -61,9 +61,10 @@ Documented as they are when the documentation is written.
   see to. A language that is missing gives the same language of another country, then English.
 - **Misuse**: one switch, `onMisuse(report)`, for what is written against a rule that only shows while the program
   runs. It throws unless the application asks for something else, as logging where the users are. Under it: a value
-  that can change read while a view is built, `once` that gives a view, a free `effect` in a build, `reload()` on a
-  query that nothing fetches, a model that is shown without being presented, a field that is shown without a label,
-  and a phrase that the current language lacks (shown in English then).
+  that can change read while a view is built, `once` that gives a view, a free `effect` in a build, a component
+  that is made in a `computed`, which nothing would destroy, `reload()` on a query that nothing fetches, a model that is
+  shown without being presented, a field that is shown without a label, and a phrase that the current language lacks
+  (shown in English then).
 - **Names of fields**: a name that is written in the code is checked by the compiler, in `Model.fields`, `fieldAt`
   and `fieldsAt`, and the type `FieldName<T>` is for what takes such names. A name that comes from the settings goes
   to `findField`/`findFields`, which leave out what the model does not have and tell `onUnknownField`. `isLabelled`

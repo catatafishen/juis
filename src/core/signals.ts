@@ -15,6 +15,8 @@ let activeSubscriber: Subscriber | undefined;
 let isBuilding = false;
 /** Whether what runs now belongs to a view that was built so: an effect of it, and what that effect builds later. */
 let isPartOfBuild = false;
+/** Whether a computed value is being worked out, also in what it runs without following it. */
+let isComputing = false;
 let reportMisuse = (problem: Error): void => {
     throw problem;
 };
@@ -30,6 +32,19 @@ export function readUntracked(name?: () => string): void {
             + "runs again when it changes: the view would go on showing what the value was. Read it where it is "
             + "shown, in a function child, an effect or a computed value, as in h(\"span\", () => entity.name). "
             + "Where the value as it is now is what is meant, say so: once(() => entity.name)."));
+    }
+}
+
+/** What making a component is where a computed value is worked out: misuse, as no view owns it and so destroys it. */
+export function refuseInComputed(): void {
+    if (isComputing) {
+        // Once for each time it is worked out, as what it makes is often many components
+        isComputing = false;
+        reportMisuse(new Error("A component was made in a computed value. No view owns it there, so it is never destroyed "
+            + "and stays in memory with its listeners once the value is another one. Make it in a function child, which "
+            + "destroys what it no longer returns, and let the computed value give what is shown in it, as in "
+            + "h(\"div\", () => h(\"b\", total.value)). What is made again only for another key is keyed(() => key, make), and "
+            + "a list is each(items, render)."));
     }
 }
 
@@ -94,15 +109,20 @@ function runTracked<T>(subscriber: Subscriber | undefined, body: () => T, builds
     const previous = activeSubscriber;
     const wasBuilding = isBuilding;
     const wasPartOfBuild = isPartOfBuild;
+    const wasComputing = isComputing;
     activeSubscriber = subscriber;
     isBuilding = builds;
     isPartOfBuild = belongsToBuild;
+    if (subscriber) {
+        isComputing = subscriber instanceof Computed;
+    }
     try {
         return body();
     } finally {
         activeSubscriber = previous;
         isBuilding = wasBuilding;
         isPartOfBuild = wasPartOfBuild;
+        isComputing = wasComputing;
     }
 }
 

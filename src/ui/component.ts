@@ -1,5 +1,5 @@
 import {Emitter} from "../core/events.ts";
-import {buildingLater, Effect, type Reactive, type Schedule, throwAny, untracked, viewsAre} from "../core/signals.ts";
+import {buildingLater, Effect, type Reactive, refuseInComputed, type Schedule, throwAny, untracked, viewsAre} from "../core/signals.ts";
 
 type Tag = keyof HTMLElementTagNameMap;
 /** A tag name, optionally followed by css classes: `"div.field.is-horizontal"`. */
@@ -195,6 +195,7 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
 
     constructor(element: E | TagSpec) {
         super();
+        refuseInComputed();
         if (typeof element === "string") {
             this.el = createElement(element);
         } else {

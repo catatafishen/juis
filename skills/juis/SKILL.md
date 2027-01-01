@@ -37,6 +37,8 @@ sources under `node_modules/juis/src` are documented and are the reference.
    anything it read changes, including everything read while building them, so use it for text and for choosing
    between components that already exist. `keyed`, `each` and the options of a `Query` take a function only; an
    attribute, a label or the address of a `link` takes a plain value or a function (`Reactive<T>`).
+   **Never make a component in a `computed`**: no view owns it there, so it would never be destroyed. A `computed` gives
+   data, and the function child, `keyed` or `each` that reads it makes the component.
 7. **A `Query` takes its owner**, the component that shows the list: `new Query(Model, () => options, owner)`.
    `Query.fetchedByCaller(…)` is only for a caller that calls `fetch()` in an effect of its own. A fetch of a
    query or of `ref.loaded` that fails goes to `onLoadFailure`, which the application sets once: a view does not

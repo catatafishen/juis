@@ -18,7 +18,7 @@ Until it is on npm, install the built package of a [release](https://github.com/
 its address:
 
 ```sh
-npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.18/juis-2.0.0-alpha.18.tgz
+npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.19/juis-2.0.0-alpha.19.tgz
 ```
 
 npm 12 fetches from an address outside the registry only where a project asks for it: put `allow-remote=root` in
@@ -108,9 +108,10 @@ import {onMisuse} from "juis/core";
 onMisuse(problem => console.error(problem));
 ```
 
-Under it: a value read while a view is built, `once` that gives a view, a free `effect` in a build, `reload()` on
-a query that nothing fetches, a model that is shown without being presented, a field shown without a label, and a
-phrase that the current language lacks.
+Under it: a value read while a view is built, `once` that gives a view, a free `effect` in a build, a component that
+is made in a `computed`, where no view owns it and so nothing ever destroys it, `reload()` on a query that nothing
+fetches, a model that is shown without being presented, a field shown without a label, and a phrase that the current
+language lacks.
 
 ### The read check
 
