@@ -54,8 +54,11 @@ Documented as they are when the documentation is written.
   the caller that knows which is meant, a form or a decision at once, and neither the model nor the adapter, so it is no
   setting of those. It is no option of `save` either: that would need `only` to be right as well. A function and not an
   object of values, so that it covers what is owned and the compiler sees a `readonly` field.
-- **What changed on the server**: `Model.changed(names)` is the one way to say it, by a push or a poll. A name that no
-  model has is no error, as servers have more than a frontend shows.
+- **What changed on the server**: `Model.changed(names)` is the one way to say it, by a push, a poll or a request of the
+  application's own. A name that no model has is no error, as servers have more than a frontend shows. It is not for after a
+  write through a model: what that changes is declared, with `basedOn`, or with `affectsListsOf` for the lists of the
+  model itself and for two models that change each other. The first application had it in 13 places that write, and one
+  that was forgotten, while every `basedOn` was empty: the example in the skill was the one with `[]`.
 - **Presentation**: `present(Model, …)` is the one place where a model says how it is shown.
 - **Texts**: `lexicon(...)` with typed phrase keys. Only a phrase that every language has is a key, which the types
   see to. A language that is missing gives the same language of another country, then English.

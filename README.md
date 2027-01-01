@@ -18,7 +18,7 @@ Until it is on npm, install the built package of a [release](https://github.com/
 its address:
 
 ```sh
-npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.20/juis-2.0.0-alpha.20.tgz
+npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.21/juis-2.0.0-alpha.21.tgz
 ```
 
 npm 12 fetches from an address outside the registry only where a project asks for it: put `allow-remote=root` in
@@ -305,7 +305,8 @@ const ExchangeRate = new ReadOnlyModel<ExchangeRate>("ExchangeRate", "exchange-r
   that are shown are fetched again. It is `"anything"` when nothing in particular decides it, and `[]` for what the
   server stores and only others change. What is based on a model that is itself based on others follows those too. A
   `Model` takes it as well, `new Model<Account>("Account", "accounts", {limit: "number", balance: readOnly("number")},
-  {basedOn: [Payment]})`, where the server works out some of what the user otherwise changes. Without it, it is `[]`.
+  {basedOn: [Payment]})`, where the server works out some of what the user otherwise changes. Without it, it is `[]`, and
+  nothing says so if it was forgotten. See [what is fetched again after a write](#what-is-fetched-again-after-a-write).
 - **An id** is often that of something else, or a key. It is a number unless the entity says otherwise, with
   `ReadOnlyEntity<string>` or `Entity<string>` in its type and `id: "string"` in its fields.
 - **What it takes of the adapter** is `list` and `get`, see [below](#the-server-is-reached-through-an-adapter). What an
@@ -323,9 +324,36 @@ page.add(h("p", () => summary.value ? `${summary.value.unpaid} unpaid` : "…"))
 `value` is undefined until the entity is here, and when the server does not have it, which is an answer and no error:
 `loading` is then false. It is never the one of an earlier id. `loading` and `error` are there as on a `Query`.
 
+#### What is fetched again after a write
+
+After a create, a save, a delete or an action, JuiS fetches what is shown and may be another now. What a write changes
+besides the entity is declared once, beside the models, and not in each place that writes:
+
+| Declared                            | On the model that    | Says                                                            |
+|-------------------------------------|----------------------|-----------------------------------------------------------------|
+| `{basedOn: [Bill]}`                 | is out of date       | It is worked out from bills: fetch it again when one is written  |
+| `Payment.affectsListsOf = [Bill]`   | is written           | Bills may be others when a payment is written: fetch them again  |
+| `Payment.affects = it => [it.bill]` | is written           | This one bill is another: fetch it before the write is done      |
+
+- **Use `basedOn` where you can.** It is beside what would be out of date, and it covers more: what is based on a model
+  that is itself based on others, what is written as a part of its owner, and what `Model.changed` names.
+- **Use `affectsListsOf` for what `basedOn` cannot say.** There are two such cases:
+  - *The lists of the model itself.* They are fetched again after a create, a delete and an action, and not when an
+    entity that exists is saved: its new values are shown already, and a list would be asked for at each save of a form.
+    Where a field decides which rows a list has, or their order, that is wrong, and `Bill.affectsListsOf = [Bill]` says
+    so. A bill that is paid then leaves the list of those that are not.
+  - *Two models that each change the other.* `basedOn` takes models that exist, so the first cannot name the second.
+- **Use `affects`** when the code after the write reads the other entity, as `await payment.save()` followed by a look at
+  what is left to pay on the bill.
+
+Do not call `Model.changed` after a write through a model: what JuiS fetches by itself would be fetched twice, and the
+next place that writes would have to remember it too. Only an adapter with `afterWrite` does, as the server tells it what has
+changed. JuiS then works out nothing by itself: `affectsListsOf` is not used, and `basedOn` goes from the names it is given.
+
 #### When the server says that something changed
 
-An application that is told by a push or a poll passes the names of the models on:
+What no model has written is said with `Model.changed`: what a push or a poll tells, and what a request of the application's
+own has done. It is given the names of what has changed on the server, and not of what is worked out from that:
 
 ```ts
 Model.changed(["Bill", "ExchangeRate"]);

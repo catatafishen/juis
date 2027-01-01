@@ -71,6 +71,11 @@ export const rates = new Query(ExchangeRate, () => ({}), rateList);
 Model.changed(["Bill", "ExchangeRate"]);
 Model.changed("everything");
 
+export const summaries = new Query(CustomerSummary, () => ({}), rateList);
+Bill.affectsListsOf = [Bill];
+export const unpaid = new Query(Bill, () => ({filter: eq(Bill.fields.paid, false)}), rateList);
+export const settle = (bill: Bill) => bill.saveChange(it => it.paid = true);
+
 export function customerPage(customerId: () => number): Component {
     const page = h("section");
     const summary = CustomerSummary.follow(() => customerId(), page);

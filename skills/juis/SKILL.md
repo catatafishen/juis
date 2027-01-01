@@ -55,8 +55,10 @@ sources under `node_modules/juis/src` are documented and are the reference.
 12. **Everything the server sends that has an id is a `Model`**, also what it works out and never stores: a standing,
     a quote, a summary. The id may be that of something else, or a text (`Entity<string>` with `id: "string"`). What is
     never made, changed or deleted from here is a `ReadOnlyModel` of `ReadOnlyEntity`, and its `basedOn` names the models that the server
-    works it out from. A `Model` that is written and has worked out fields too takes `{basedOn: […]}` as its last argument. Do not fetch such data with a request of your own into a signal, and do not write a class that fetches
-    and keeps it: if `Query`, `Model.follow` and `Model.changed` do not seem to be enough, that is a finding for JuiS and not a reason to go
+    works it out from. `[]` says that only others change it, and nothing that is done here: it is not for "not known yet".
+    A `Model` that is written and has worked out fields too takes `{basedOn: […]}` as its last argument, and is based on
+    nothing without it, so ask for each one what else changes it. Do not fetch such data with a request of your own into a signal, and do not write a class that fetches
+    and keeps it: if `Query`, `Model.follow` and what rule 21 declares do not seem to be enough, that is a finding for JuiS and not a reason to go
     round it. When you add an endpoint, give each row an `id` and serve what `list` and `get` of
     the adapter ask for. A request of your own
     is for signing in and the like, and for an answer to one question that nobody else will ask. For what the user does see rule 19.
@@ -92,6 +94,16 @@ sources under `node_modules/juis/src` are documented and are the reference.
     `save()` that fails leaves what was typed as a change. A `saveChange` that fails takes back what it set, and only that.
     Do not write `try { … save() } catch { … revert() }`, and do not set a field and call `save()` in a click handler: a
     value that was refused would stay. The function is not `async` and sets only the entity and what it owns.
+21. **After a write through a model, never call `Model.changed`.** JuiS fetches again what may be another now, and the call
+    would fetch it twice. When something that is shown is out of date after a create, a save, a delete or an action, a
+    dependency is not declared. Declare it once, beside the models, and not in each place that writes:
+    - **`basedOn`**, on the model that is out of date, names what it is worked out from. This is the first choice.
+    - **`affectsListsOf`**, on the model that is written, is for the two that `basedOn` cannot say. One is the lists of
+      the model itself: saving an entity that exists does not fetch them again, so where a field decides which rows a list
+      has, write `Bill.affectsListsOf = [Bill]`. The other is two models that each change the other.
+
+    `Model.changed([…])` is for what no model has written: a push, a poll, a request of the application's own, and
+    `afterWrite` of the adapter. Name what has changed on the server, and not what is worked out from it: `basedOn` finds that.
 
 ## When JuiS throws
 
@@ -112,7 +124,7 @@ sources under `node_modules/juis/src` are documented and are the reference.
 | … is declared with setOnCreate(…)                | Give it to `create({…})`. Another value is another entity                  |
 | the function given to saveChange(…) is async, or set a field of what is not owned | Rule 20: load first, and save the other entity on its own |
 | the server sent a … without an id                | Give each row an id that is the same in the next answer                    |
-| … is based on something that is no model yet     | Declare the models in `basedOn` before it                                  |
+| … is based on something that is no model yet     | Declare the models in `basedOn` before it. Two that change each other: rule 21 |
 | the view of … has to be {title, content}         | Rule 16                                                                    |
 | two routers are shown for …                      | Rule 17: `router(routes, context)` in a view; what is beside it is no router |
 | a router takes the context that the view was given | Rule 17: hand on `context` itself, from a route whose pattern ends in `/*` |
@@ -151,7 +163,27 @@ const query = new Query(Contact, () => ({
 list.add(each(() => query.rows.value, contact => h("li", () => contact.name)));
 ```
 
-Something that the server works out, and that is only read. It is a model like any other:
+Something that the server works out, and that is only read. It is a model like any other, and says what it is worked out
+from:
+
+```ts
+/** What a customer owes. Its id is that of the customer. */
+interface CustomerSummary extends ReadOnlyEntity {
+    readonly customer: Ref<Contact>;
+    readonly unpaid: number;
+}
+
+const CustomerSummary = new ReadOnlyModel<CustomerSummary>("CustomerSummary", "reports/customers", {
+    customer: {to: "Contact"},
+    unpaid: "number",
+}, {basedOn: [Bill, Contact]});
+
+const summaries = new Query(CustomerSummary, () => ({}), list);
+await bill.saveChange(it => it.paid = true); // the summaries are fetched again, and nothing more is called
+```
+
+Something that only others change, which is what `basedOn: []` says. No write here has it fetched again, so the
+application passes on what the server tells it:
 
 ```ts
 interface ExchangeRate extends ReadOnlyEntity<string> {
@@ -166,9 +198,19 @@ const ExchangeRate = new ReadOnlyModel<ExchangeRate>("ExchangeRate", "exchange-r
 }, {basedOn: []});
 
 const rates = new Query(ExchangeRate, () => ({}), list);
-// Where the application is told by the server what has changed there. What is shown of it, and of what is based on it,
-// is fetched again. "everything" is for when it cannot be known
+// In the listener for a push, or after a poll, and never after a write through a model. What is shown of it, and of what
+// is based on it, is fetched again. "everything" is for when it cannot be known
 Model.changed(["ExchangeRate"]);
+```
+
+A list that a save moves rows in or out of, as one of the bills that are not paid. Without the declaration the bill would
+stay in it until the list is fetched for another reason:
+
+```ts
+Bill.affectsListsOf = [Bill];
+
+const unpaid = new Query(Bill, () => ({filter: eq(Bill.fields.paid, false)}), list);
+await bill.saveChange(it => it.paid = true); // the list is fetched again, without the bill
 ```
 
 A referenced entity that may not be loaded, where the reader runs again (a function child, a cell, an effect):

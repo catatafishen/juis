@@ -1938,8 +1938,9 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
     }
 
     /**
-     * For an application that is told by the server what has changed there, by a push or a poll: has the models with
-     * these names fetched again where they are shown, and those that are {@link basedOn} them. `"everything"` is for
+     * For an application that is told by the server what has changed there, by a push or a poll, or that has changed it
+     * with a request of its own: has the models with these names fetched again where they are shown, and those that are
+     * {@link basedOn} them. After a write through a model that is done already. `"everything"` is for
      * when it cannot be known what has. A name without a model is of something that only the server knows, which may
      * still be what a model that is based on `"anything"` was worked out from.
      */
@@ -2361,7 +2362,9 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
 export class Model<T extends Entity<EntityId> = Entity> extends ReadOnlyModel<T> {
     /**
      * The models that the server adds rows to, removes rows from or changes rows of when one of this model is saved
-     * or deleted, as what stocks have when stock is moved. Lists of them are fetched again afterwards.
+     * or deleted, as what stocks have when stock is moved. Lists of them are fetched again afterwards. It is for what
+     * {@link basedOn} of the other model cannot say: two models that change each other, and this model itself, whose lists
+     * are not fetched again when an entity that exists is saved, as they have to be where a field decides which rows they have.
      */
     affectsListsOf: readonly { readonly revision: Signal<number> }[] = [];
 

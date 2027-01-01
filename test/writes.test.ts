@@ -1,10 +1,12 @@
+import "./dom.ts";
 import {beforeEach, test} from "node:test";
 import assert from "node:assert/strict";
 import {effect} from "../src/core/signals.ts";
 import {
-    type Adapter, connect, type Entity, type JsonObject, Model, NotFoundError, onLoadFailure, type ReadOnlyEntity, ReadOnlyModel,
-    type Ref, type Row,
+    type Adapter, connect, type Entity, eq, type JsonObject, Model, NotFoundError, onLoadFailure, Query, type ReadOnlyEntity,
+    ReadOnlyModel, type Ref, type Row,
 } from "../src/data.ts";
+import {Component, h} from "../src/ui/component.ts";
 
 interface Customer extends Entity {
     name: string | null;
@@ -280,6 +282,47 @@ test("what is worked out from what a save changes besides the entity is fetched 
     assert.deepEqual(await changed(() => bill.delete()), [true, true, false, false, true]);
     Payment.affectsListsOf = [Stock];
     assert.deepEqual(await changed(() => Payment.create({amount: 1}).save()), [false, false, true, true, false]);
+});
+
+test("the lists of a model are fetched again for a save of what is in them only where that is declared, and once", async () => {
+    let asked: string[] = [];
+    adapter.list = async model => {
+        asked.push(model.name);
+        return {rows: [], total: 0};
+    };
+    const owner = Component.mount(h("div"), document.body);
+    new Query(Stock, () => ({filter: eq(Stock.fields.name, "a")}), owner);
+    new Query(StockReport, () => ({}), owner);
+    const askedFor = async (write: () => unknown) => {
+        await wait();
+        asked = [];
+        await write();
+        await wait();
+        return asked.toSorted();
+    };
+    const stock = Stock.ingest({id: 1, name: "a", note: null});
+    const putAway = () => stock.saveChange(it => it.note = `${it.note}.`);
+    const count = Stock.action("count");
+    // What is based on it is fetched again for each write, its own lists only when there may be more or fewer
+    assert.deepEqual(await askedFor(putAway), ["StockReport"]);
+    assert.deepEqual(await askedFor(() => Stock.create({name: "b"}).save()), ["Stock", "StockReport"]);
+    assert.deepEqual(await askedFor(() => count(stock)), ["Stock", "StockReport"]);
+    Stock.affectsListsOf = [Stock];
+    assert.deepEqual(await askedFor(putAway), ["Stock", "StockReport"]);
+    assert.deepEqual(await askedFor(() => Stock.create({name: "c"}).save()), ["Stock", "StockReport"]);
+    Stock.affectsListsOf = [];
+    // What a model affects is for what is written here. What is based on a model follows it however it has changed
+    Payment.affectsListsOf = [Stock];
+    assert.deepEqual(await askedFor(() => Payment.create({amount: 1}).save()), ["Stock", "StockReport"]);
+    assert.deepEqual(await askedFor(() => Model.changed(["Payment"])), []);
+    assert.deepEqual(await askedFor(() => Model.changed(["Stock"])), ["Stock", "StockReport"]);
+    // Said by hand after a write, it is all asked for again
+    assert.deepEqual(await askedFor(async () => {
+        await count(stock);
+        await wait();
+        Model.changed(["Stock"]);
+    }), ["Stock", "Stock", "StockReport", "StockReport"]);
+    owner.destroy();
 });
 
 test("what reads whether an entity is new, or its id, runs again when it is saved, and not for every change", async () => {
