@@ -1,5 +1,5 @@
 import {Emitter} from "../core/events.ts";
-import {buildingLater, Effect, type Reactive, type Schedule, untracked, viewsAre} from "../core/signals.ts";
+import {buildingLater, Effect, type Reactive, type Schedule, throwAny, untracked, viewsAre} from "../core/signals.ts";
 
 type Tag = keyof HTMLElementTagNameMap;
 /** A tag name, optionally followed by css classes: `"div.field.is-horizontal"`. */
@@ -81,6 +81,44 @@ function setAttribute(element: HTMLElement, name: string, value: Attribute): voi
     }
 }
 
+const optionsIn = (element: HTMLElement): Iterable<HTMLOptionElement> =>
+    element.localName === "option" ? [element as HTMLOptionElement] : element.querySelectorAll("option");
+
+/** What was thrown by things that are all done, or undefined, as nearly always: every component is shown with this. */
+type Failures = unknown[] | undefined;
+
+/** Does a step for each, also after one that fails, and gives the failures with what was thrown. */
+function doForEach<T>(items: Iterable<T> | undefined, step: (item: T) => void, failures?: Failures): Failures {
+    if (items) {
+        for (const item of items) {
+            try {
+                step(item);
+            } catch (error) {
+                (failures ??= []).push(error);
+            }
+        }
+    }
+    return failures;
+}
+
+function throwFailures(failures: Failures, things: string): void {
+    if (failures) {
+        throwAny(failures, things);
+    }
+}
+
+/** What failed to end in a list that a function child is about to show, which that tells once it shows the others. */
+let failedToEnd: Failures;
+
+function takeFailedToEnd(): Failures {
+    const failures = failedToEnd;
+    failedToEnd = undefined;
+    return failures;
+}
+
+const optionOf = (select: HTMLSelectElement, value: string, options: Iterable<HTMLOptionElement> = select.options) =>
+    [...options].some(option => option.value === value);
+
 type Shown = Component | Node;
 const nodeOf = (item: Shown): Node => item instanceof Component ? item.el : item;
 
@@ -147,6 +185,11 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
     #cleanups: (() => void)[] | undefined;
     #leaves: (() => void)[] | undefined;
     readonly #maker = makingFor;
+    /**
+     * Of a select that was given a value: the value while there is no option for it, as options are added after it was
+     * given and may come from the server later still, and what the browser shows meanwhile.
+     */
+    #choice: { readonly missing: string | undefined; readonly shown: string } | undefined;
     #attached = false;
     #destroyed = false;
 
@@ -179,8 +222,18 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
     add<C extends Child>(child: C, before?: Component): C {
         const reference = before?.el ?? null;
         if (child instanceof Component) {
-            this.#adopt(child);
-            this.el.insertBefore(child.el, reference);
+            const choice = this.#choice?.missing === undefined ? undefined : this.#chosen();
+            try {
+                this.#adopt(child);
+            } finally {
+                // Also when an effect of it failed on being shown
+                if (!child.#destroyed) {
+                    this.el.insertBefore(child.el, reference);
+                }
+            }
+            if (choice !== undefined) {
+                this.#chooseAgain(choice, optionsIn(child.el));
+            }
         } else if (typeof child === "function") {
             this.#addDynamic(child, reference);
         } else if (child instanceof Node) {
@@ -218,7 +271,7 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
                 styleValue ? this.el.style.setProperty(name, styleValue) : this.el.style.removeProperty(name));
         }
         for (const [key, value] of Object.entries(props)) {
-            if (key === "class" || key === "style") {
+            if (key === "class" || key === "style" || key === "value") {
                 continue;
             }
             if (key.startsWith("on") && typeof value === "function") {
@@ -227,15 +280,24 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
                 this.#bind(value as Reactive<Attribute>, attribute => setAttribute(this.el, key, attribute));
             }
         }
+        if ("value" in props) {
+            // Last, as the browser fits it to the kind and the limits that an input has by then
+            this.#bind(props.value as Reactive<Attribute>, value => this.#setValue(value));
+        }
         return this;
     }
 
     /**
      * An effect that belongs to this component: it waits while the component is not shown and ends with it. With a
-     * schedule it catches up when the schedule says so, which is for effects that are costly to run.
+     * schedule it catches up when the schedule says so, which is for effects that are costly to run. Of a component
+     * that was destroyed, as while something was waited for, it runs this once and has ended then.
      */
     effect(body: () => unknown, schedule?: Schedule): Effect {
         const effect = new Effect(body, schedule);
+        if (this.#destroyed) {
+            effect.dispose();
+            return effect;
+        }
         if (!this.#attached) {
             effect.pause();
         }
@@ -243,15 +305,25 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
         return effect;
     }
 
+    /** Runs `cleanup` when the component is destroyed, and at once if it was already. */
     onDestroy(cleanup: () => void): void {
+        if (this.#destroyed) {
+            cleanup();
+            return;
+        }
         (this.#cleanups ??= []).push(cleanup);
     }
 
     /**
      * Runs `left` each time the component is taken from the page, also when that is by destroying it: for what must
-     * not go on behind a view that is kept but not shown, such as a camera.
+     * not go on behind a view that is kept but not shown, such as a camera. It runs at once if the component was
+     * destroyed already.
      */
     onLeave(left: () => void): void {
+        if (this.#destroyed) {
+            left();
+            return;
+        }
         (this.#leaves ??= []).push(left);
     }
 
@@ -259,25 +331,60 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
         if (this.#destroyed) {
             return;
         }
-        if (this.#attached) {
-            this.#leaves?.forEach(left => left());
-        }
+        // All of it ends, also when something of it fails to
+        let failures = this.#attached ? doForEach(this.#leaves, left => left()) : undefined;
         this.#destroyed = true;
-        // Also what is added on the way, which for...of of an array goes on to
-        for (const effect of this.#effects ?? []) {
-            effect.dispose();
-        }
-        [...this.#children ?? [], ...this.#removed ?? []].forEach(child => child.destroy());
-        this.#cleanups?.forEach(cleanup => cleanup());
+        this.#attached = false;
+        failures = doForEach(this.#effects, effect => effect.dispose(), failures);
+        failures = doForEach([...this.#children ?? [], ...this.#removed ?? []], child => child.destroy(), failures);
+        failures = doForEach(this.#cleanups, cleanup => cleanup(), failures);
         this.#children = this.#removed = undefined;
-        if (this.parent instanceof Component) {
-            if (this.parent.#destroyed && this.el.parentNode === this.parent.el) {
-                // It goes with the element around it: the page is changed once, and not for each element in what ends
-                return;
-            }
-            this.parent.#release(this);
+        const around = this.parent instanceof Component ? this.parent : undefined;
+        if (around && !around.#destroyed) {
+            around.#release(this);
         }
-        this.el.remove();
+        // Else it goes with the element around it: the page is changed once, and not for each element in what ends
+        if (!around?.destroyed || this.el.parentNode !== around.el) {
+            this.el.remove();
+        }
+        throwFailures(failures, "parts of a view that was destroyed");
+    }
+
+    #setValue(value: Attribute): void {
+        setAttribute(this.el, "value", value);
+        const select = this.el as unknown as HTMLSelectElement;
+        if (this.el.localName === "select" && !select.multiple) {
+            const given = String(value ?? "");
+            this.#choice = {missing: optionOf(select, given) ? undefined : given, shown: select.value};
+        }
+    }
+
+    /** The select that what is in this element is an option of. */
+    #select(): Component {
+        return this.el.localName === "optgroup" && this.parent instanceof Component ? this.parent : this;
+    }
+
+    /** What is to be chosen when the options of a select are others: what it was given, or what the user chose since. */
+    #chosen(): string | undefined {
+        if (!this.#choice) {
+            return undefined;
+        }
+        const {missing, shown} = this.#choice;
+        const {value} = this.el as unknown as HTMLSelectElement;
+        return value === shown ? missing ?? value : value;
+    }
+
+    /** Chooses it again when there is an option for it: among `options`, or else among all that the select has. */
+    #chooseAgain(choice: string | undefined, options?: Iterable<HTMLOptionElement>): void {
+        if (choice === undefined) {
+            return;
+        }
+        const select = this.el as unknown as HTMLSelectElement;
+        const isThere = optionOf(select, choice, options);
+        if (isThere && select.value !== choice) {
+            select.value = choice;
+        }
+        this.#choice = {missing: isThere ? undefined : choice, shown: select.value};
     }
 
     #release(child: Component): void {
@@ -303,6 +410,11 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
             child.parent.#release(child);
         }
         child.parent = this;
+        if (this.#destroyed) {
+            // It would never be ended otherwise
+            child.destroy();
+            return;
+        }
         (this.#children ??= new Set()).add(child);
         child.#setAttached(this.#attached);
     }
@@ -328,7 +440,11 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
                 this.detach(item);
             }
         };
+        const hasOptions = this.el.localName === "select" || this.el.localName === "optgroup";
         this.effect(() => {
+            const select = hasOptions ? this.#select() : undefined;
+            // As it is before the function destroys any of the options
+            const choice = select ? select.#chosen() : undefined;
             const rendered = makeFor(self, render);
             let next: readonly Shown[];
             if (rendered instanceof Component) {
@@ -345,27 +461,37 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
                     text.data = data;
                 }
                 if (shown === onlyText) {
+                    throwFailures(takeFailedToEnd(), "items of a list");
                     return;
                 }
                 next = onlyText!;
                 if (!end) {
                     this.el.insertBefore(text, reference);
                     shown = next;
+                    throwFailures(takeFailedToEnd(), "items of a list");
                     return;
                 }
             }
             end ??= this.el.insertBefore(document.createComment(""), text ? text.nextSibling : reference);
             const last = end;
+            let failures = takeFailedToEnd();
             untracked(() => {
                 const staying = new Set(next);
-                shown.filter(item => !staying.has(item)).forEach(drop);
+                failures = doForEach(shown.filter(item => !staying.has(item)), drop, failures);
                 this.#moveFewest(shown.filter(item => staying.has(item)), next, last);
                 let following: Node = last;
                 for (let index = next.length - 1; index >= 0; index--) {
                     const item = next[index]!;
                     const node = nodeOf(item);
                     if (item instanceof Component && !this.#children?.has(item)) {
-                        this.#adopt(item);
+                        try {
+                            this.#adopt(item);
+                        } catch (error) {
+                            (failures ??= []).push(error);
+                            if (item.#destroyed) {
+                                continue;
+                            }
+                        }
                     }
                     // A node that is already in place is left alone: moving it would take the focus from an input
                     if (node.parentNode !== this.el || node.nextSibling !== following) {
@@ -373,8 +499,12 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
                     }
                     following = node;
                 }
+                if (select) {
+                    select.#chooseAgain(choice);
+                }
             });
             shown = next;
+            throwFailures(failures, "parts of a view");
         });
     }
 
@@ -410,17 +540,13 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
             return;
         }
         this.#attached = attached;
-        for (const effect of this.#effects ?? []) {
-            if (attached) {
-                effect.resume();
-            } else {
-                effect.pause();
-            }
-        }
-        this.#children?.forEach(child => child.#setAttached(attached));
+        // All of it is shown or taken out, also when something of it fails
+        let failures = doForEach(this.#effects, effect => attached ? effect.resume() : effect.pause());
+        failures = doForEach(this.#children, child => child.#setAttached(attached), failures);
         if (!attached) {
-            this.#leaves?.forEach(left => left());
+            failures = doForEach(this.#leaves, left => left(), failures);
         }
+        throwFailures(failures, "parts of a view");
     }
 }
 
@@ -447,7 +573,8 @@ export function keyed<K>(key: () => K, make: (key: K) => Component): () => Compo
     let made: { key: K; component: Component } | undefined;
     return () => {
         const next = key();
-        if (!made || !Object.is(made.key, next)) {
+        // One that the function child showed something else in the place of was destroyed with that
+        if (!made || made.component.destroyed || !Object.is(made.key, next)) {
             made = {key: next, component: buildingLater(() => make(next))};
         }
         return made.component;
@@ -462,9 +589,19 @@ export function each<T>(items: () => readonly T[], render: (item: T) => Componen
     let rendered = new Map<T, Component>();
     return () => {
         const next = new Map<T, Component>();
-        items().forEach(item => next.set(item, rendered.get(item) ?? buildingLater(() => render(item))));
-        rendered.forEach((component, item) => next.has(item) || component.destroy());
+        items().forEach(item => {
+            const known = rendered.get(item);
+            // One that the function child showed something else in the place of was destroyed with that
+            next.set(item, known && !known.destroyed ? known : buildingLater(() => render(item)));
+        });
+        const before = rendered;
         rendered = next;
+        const failures = doForEach(before, ([item, component]) => next.has(item) || component.destroy(), failedToEnd);
+        if (makingFor) {
+            failedToEnd = failures;
+        } else {
+            throwFailures(failures, "items of a list");
+        }
         return [...next.values()];
     };
 }

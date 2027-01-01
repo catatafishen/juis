@@ -278,7 +278,7 @@ export function problemOf<T extends Entity<EntityId>>(shown: AnyField<T>, entity
     }
     const value = field.get(entity);
     const view = fieldViewOf(shown);
-    if (value === null || value === undefined || value === "") {
+    if (value === null || value === undefined || value === "" || (field.many && Array.isArray(value) && value.length === 0)) {
         return view.required ? defaults?.required?.(labelOf(shown)) ?? `${labelOf(shown)} is a required field.` : undefined;
     }
     const problem = view.problem?.(value as NonNullable<unknown>);
@@ -397,13 +397,14 @@ function valueCell<T extends AnyEntity>(shown: AnyField<T>, entity: T, value = f
         const holder = field.through ? field.through.holder(entity) as AnyEntity | undefined : entity;
         return holder ? custom(value, handed(holder)) : "";
     }
+    // Also of many behind a reference that there is none of, or that is not here yet
+    if (value === null || value === undefined) {
+        return "";
+    }
     if (field.kind === "relation") {
         return field.many
             ? given().list((value as AnyEntity[]).map(item => referenceCell(field.target, item)))
-            : referenceCell(field.target, value as AnyEntity | null);
-    }
-    if (value === null || value === undefined) {
-        return "";
+            : referenceCell(field.target, value as AnyEntity);
     }
     return given().cells[field.kind](value as never, shown, handed(entity));
 }

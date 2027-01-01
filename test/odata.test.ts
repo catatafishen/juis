@@ -2,7 +2,7 @@ import {beforeEach, test} from "node:test";
 import assert from "node:assert/strict";
 import {
     asc, connect, count, desc, type Entity, eq, every, type Filter, ge, idIn, inMonth, isIn, isNull, type Json, like, lt, Model, ne,
-    notNull, onDay, type Ref, some, sum,
+    notNull, onDay, onLoadFailure, type Ref, some, sum,
 } from "juis/data";
 import {filterOf, odata, ODataError, type ODataOptions, type ODataRequest} from "juis/adapters/odata";
 
@@ -189,7 +189,7 @@ test("4.0 binds references in its own way, is read again after a write, and says
 
 test("a write that is answered with nothing is read, deleting what is gone is done, and a file is put", async () => {
     const customer = Customer.create({name: "Ada"});
-    answers = [new Response(null, {status: 204, headers: {Location: "/api/Customers('ada')"}}), {id: "ada"}, {id: "ada", name: "Ada"}];
+    answers = [new Response(null, {status: 204, headers: {Location: "/api/Customers('ada')"}}), {id: "ada", name: "Ada"}];
     await customer.save();
     assert.equal(customer.id, "ada");
     customer.name = "Ida";
@@ -243,4 +243,30 @@ test("an action is one that is bound to the entity", async () => {
     await send(bill, {to: "jim"});
     assert.deepEqual(lines(), ["POST /api/Bills(7)/Shop.send", `GET /api/Bills(7)?${EXPAND}`]);
     assert.equal(bill.note, "read");
+});
+
+test("what was made is not made again when it cannot be read afterwards, or when its address is one of the inside", async () => {
+    const failures: string[] = [];
+    onLoadFailure((_error, what) => failures.push(what));
+    const [own, other] = [{...adapter}, adapterOf({version: "4.0"})];
+    Object.assign(adapter, other);
+    try {
+        const ada = Customer.ingest({id: "ada", name: "Ada"});
+        const item = Item.create({text: "One"});
+        const bill = Bill.create({number: 2, customer: ada, items: [item]});
+        answers = [{id: 95, number: 2}, refused(503)];
+        await bill.save();
+        assert.deepEqual([bill.isNew, bill.id, failures], [false, 95, ["Bill 95"]]);
+        // It has what was sent, and what the answer does not tell the id of is as unsaved as before
+        assert.equal(bill.customer, ada);
+        assert.deepEqual([bill.items[0], item.isNew, item.text], [item, true, "One"]);
+    } finally {
+        Object.assign(adapter, own);
+    }
+    asked = [];
+    const customer = Customer.create({name: "Åsa"});
+    answers = [new Response(null, {status: 204, headers: {Location: "http://backend:8080/api/Customers('%C3%A5sa''s')"}}), refused(503)];
+    await customer.save();
+    assert.deepEqual([customer.id, customer.name, customer.isDirty], ["åsa's", "Åsa", false]);
+    assert.deepEqual(lines(), ["POST /api/Customers", "GET /api/Customers('åsa''s')"]);
 });

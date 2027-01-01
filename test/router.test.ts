@@ -81,6 +81,60 @@ test("routing that is started again listens to the address bar once", () => {
     Object.assign(globalThis, {addEventListener: () => undefined});
 });
 
+test("an address is the same one however it is written, and one with a stray percent sign is an address too", () => {
+    let built = 0;
+    const shown = show(router([
+        route("/köp", () => view(null, "buy")),
+        route("/c/:name", ({params}) => {
+            built++;
+            return view(null, `customer ${params.name}`);
+        }),
+    ], pages));
+    navigate("/köp");
+    assert.equal(text(shown), "buy");
+    assert.equal(currentPath.value, "/köp");
+    assert.ok(isAt("/köp"));
+    // As when the page is loaded again or the user comes back: the address bar has the letter escaped
+    startRouting();
+    assert.equal(text(shown), "buy");
+    navigate("/c/Åke");
+    startRouting();
+    navigate("/c/%C3%85ke");
+    assert.deepEqual([text(shown), built], ["customer Åke", 1]);
+    navigate("/c/Ada Smith");
+    assert.ok(isAt("/c/Ada Smith"));
+    startRouting();
+    assert.deepEqual([currentPath.value, text(shown), isAt("/c/Ada Smith")], ["/c/Ada Smith", "customer Ada Smith", true]);
+    navigate("/c/a%2Fb");
+    assert.equal(text(shown), "customer a/b");
+    navigate("/c/100%");
+    assert.equal(text(shown), "customer 100%");
+});
+
+test("the page is scrolled to its top for another address, and not for one that is replaced", () => {
+    let scrolls = 0;
+    Object.assign(globalThis, {scrollTo: () => scrolls++});
+    navigate("/q");
+    assert.equal(scrolls, 1);
+    navigate("/q?text=a", {replace: true});
+    assert.equal(scrolls, 1);
+    Object.assign(globalThis, {scrollTo: () => undefined});
+});
+
+test("a click that is the browser's or that a listener prevented does not change the page", () => {
+    const click = (anchor: Component<HTMLAnchorElement>) => {
+        show(anchor);
+        const event = new window.MouseEvent("click", {bubbles: true, cancelable: true, button: 0});
+        anchor.el.dispatchEvent(event);
+        return [currentPath.value, event.defaultPrevented];
+    };
+    navigate("/");
+    assert.deepEqual(click(link("/a", {target: "_blank"}, "a")), ["/", false]);
+    assert.deepEqual(click(link("/a", {download: true}, "a")), ["/", false]);
+    assert.deepEqual(click(link("/a", {onclick: event => event.preventDefault()}, "a")), ["/", true]);
+    assert.deepEqual(click(link("/a", {target: "_self"}, "a")), ["/a", true]);
+});
+
 test("a kept view follows the query of the address, which is no part of the path", () => {
     const pagesShown = router([
         route("/q", () => view(null, () => `tab ${currentQuery.value.get("tab") ?? "none"}`)),

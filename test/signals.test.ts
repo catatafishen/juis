@@ -232,3 +232,33 @@ test("when several effects fail, what is thrown tells the first failure", () => 
     assert.throws(() => name.value = "b", (thrown: AggregateError) =>
         thrown.message === "2 effects failed, the first with: first is broken" && thrown.errors.length === 2);
 });
+
+test("a computed value that fails is followed like any other, and works again when what it read allows it", () => {
+    const price = signal(1);
+    const checked = computed(() => {
+        if (price.value < 0) {
+            throw new Error("too low");
+        }
+        return price.value;
+    });
+    const seen: number[] = [];
+    const reader = effect(() => void seen.push(checked.value));
+    assert.throws(() => price.value = -1, /too low/);
+    assert.throws(() => checked.value, /too low/);
+    // The same value as before the failure is another one than the failure
+    price.value = 1;
+    price.value = 2;
+    assert.deepEqual(seen, [1, 1, 2]);
+    reader.dispose();
+    // One that read nothing before it failed is tried again, as nothing would tell that it may work
+    let isReady = false;
+    const late = computed(() => {
+        if (!isReady) {
+            throw new Error("not ready");
+        }
+        return price.value;
+    });
+    assert.throws(() => late.value, /not ready/);
+    isReady = true;
+    assert.equal(late.value, 2);
+});

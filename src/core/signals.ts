@@ -144,6 +144,8 @@ export class Computed<T> extends Source implements Subscriber {
     readonly sources = new Map<Source, number>();
     readonly #compute: () => T;
     #value!: T;
+    /** What was thrown when the value was worked out, which whoever reads it gets in the place of the value. */
+    #failure: { readonly error: unknown } | undefined;
     #stale = true;
 
     constructor(compute: () => T) {
@@ -153,7 +155,11 @@ export class Computed<T> extends Source implements Subscriber {
 
     get value(): T {
         this.#refresh();
+        // Also of a failure, so that the reader runs again when what it came from has changed
         this.track();
+        if (this.#failure) {
+            throw this.#failure.error;
+        }
         return this.#value;
     }
 
@@ -180,10 +186,20 @@ export class Computed<T> extends Source implements Subscriber {
         }
         if (this.sources.size === 0 || hasChanged(this)) {
             unsubscribe(this);
-            const value = runTracked(this, this.#compute);
-            if (this.changes === 0 || !Object.is(value, this.#value)) {
-                this.#value = value;
+            try {
+                const value = runTracked(this, this.#compute);
+                if (this.changes === 0 || this.#failure || !Object.is(value, this.#value)) {
+                    this.#value = value;
+                    this.changes++;
+                }
+                this.#failure = undefined;
+            } catch (error) {
+                this.#failure = {error};
                 this.changes++;
+                if (this.sources.size === 0) {
+                    // Nothing would tell that it may work now, so it is tried again the next time it is read
+                    return;
+                }
             }
         }
         this.#stale = false;
@@ -291,8 +307,8 @@ export class Effect implements Subscriber {
         pendingEffects.delete(this);
         const cleanup = this.#cleanup;
         this.#cleanup = undefined;
-        cleanup?.();
         unsubscribe(this);
+        cleanup?.();
     }
 }
 
@@ -324,15 +340,21 @@ function flushIfIdle(): void {
     } finally {
         batchDepth--;
     }
-    if (errors.length > 0) {
-        // What is thrown shows as its message alone where nothing catches it, so the first failure is told in it
-        const [first] = errors;
-        if (errors.length === 1) {
-            throw first;
-        }
-        const told = first instanceof Error ? first.message : JSON.stringify(first);
-        throw new AggregateError(errors, `${errors.length} effects failed, the first with: ${told}`, {cause: first});
+    throwAny(errors, "effects");
+}
+
+/** Throws what has failed among several `things` that were all done, if anything has: the failure itself when it is one. */
+export function throwAny(errors: readonly unknown[], things: string): void {
+    if (errors.length === 0) {
+        return;
     }
+    // What is thrown shows as its message alone where nothing catches it, so the first failure is told in it
+    const [first] = errors;
+    if (errors.length === 1) {
+        throw first;
+    }
+    const told = first instanceof Error ? first.message : JSON.stringify(first);
+    throw new AggregateError(errors, `${errors.length} ${things} failed, the first with: ${told}`, {cause: first});
 }
 
 /** Runs `body` and lets effects run once afterwards, however many values it changed. */

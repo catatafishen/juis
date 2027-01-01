@@ -159,3 +159,20 @@ test("a list is fetched from the path it is given instead of the one of the mode
     await Stock.list({path: "stocks/of-app/7"});
     assert.deepEqual(urls, ["/api/stocks/of-app/7"]);
 });
+
+test("a value that is missing is left out of a phrase, and is no date and no 0", () => {
+    language.value = "en_US";
+    const missing = lexicon({en_US: {due: "Due ${day|dateFormat}", rows: "${count|numberFormat} rows"}});
+    assert.equal(missing("due", {day: null}), "Due ");
+    assert.equal(missing("rows", {count: undefined}), " rows");
+    assert.equal(missing("rows", {count: 0}), "0 rows");
+});
+
+test("a language is another one when its code has three letters and only starts like one of two", () => {
+    const greeting = lexicon({en_US: {hello: "Hello"}, fi_FI: {hello: "Hei"}});
+    language.value = "fil_PH";
+    assert.equal(greeting("hello"), "Hello");
+    language.value = "fi_SE";
+    assert.equal(greeting("hello"), "Hei");
+    language.value = "en_US";
+});

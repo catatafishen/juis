@@ -969,9 +969,13 @@ export function unfollowedReads(configFile: string): Finding[] {
     // what JuiS does with a function that it is given is read from there
     const folder = mkdtempSync(path.join(tmpdir(), "juis-reads-"));
     const withSource = path.join(folder, "tsconfig.json");
-    writeFileSync(withSource, JSON.stringify({extends: config, compilerOptions: {customConditions: [SOURCE_CONDITION]}}));
     const api = new API({cwd: root});
     try {
+        // Its files by name: a config that does not say which they are means those beside it, and this one is elsewhere
+        const {fileNames} = api.parseConfigFile(config);
+        writeFileSync(withSource, JSON.stringify({
+            extends: config, files: fileNames, include: [], compilerOptions: {customConditions: [SOURCE_CONDITION]},
+        }));
         const [project] = api.createSnapshot({openProjects: [withSource]}).getProjects();
         if (!project) {
             throw new Error(`${config} is no project`);

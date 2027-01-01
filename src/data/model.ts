@@ -294,7 +294,12 @@ export class Field<Owner = unknown, Value = unknown> {
         if (this.kind === "date") {
             // A day has no time zone: read as UTC it would be the day before for a user west of Greenwich
             const [year, month, day] = (json as string).slice(0, 10).split("-").map(Number);
-            return new Date(year!, month! - 1, day);
+            const date = new Date(year!, month! - 1, day);
+            if (year! < 100) {
+                // Which is taken for one of the last century otherwise
+                date.setFullYear(year!, month! - 1, day);
+            }
+            return date;
         }
         return this.kind === "timestamp" ? new Date(json as string) : json;
     }
@@ -304,12 +309,19 @@ export class Field<Owner = unknown, Value = unknown> {
             return null;
         }
         if (this.isRelation) {
-            return this.many ? (value as EntityObject[]).map(entity => entity.id) : (value as EntityObject).id;
+            const idOf = (entity: EntityObject): EntityId => {
+                if (entity.isNew) {
+                    throw new Error(`${this.model.name}.${this.name} refers to ${entity.$model.name} ${entity.id}, which is new, so the `
+                        + "server does not know it yet. Save it first");
+                }
+                return entity.id;
+            };
+            return this.many ? (value as EntityObject[]).map(idOf) : idOf(value as EntityObject);
         }
         if (this.kind === "date") {
             const date = value as Date;
-            const pad = (part: number) => String(part).padStart(2, "0");
-            return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+            const pad = (part: number, length = 2) => String(part).padStart(length, "0");
+            return `${pad(date.getFullYear(), 4)}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
         }
         return this.kind === "timestamp" ? (value as Date).toISOString() : value as Json;
     }
@@ -451,6 +463,16 @@ export interface Saving<T = unknown> {
 /** The changes that a save sends of each entity, to be settled when they are saved, and in `json` as they are sent. */
 class Sent extends Map<EntityObject, Record<string, unknown>> {
     readonly json = new Map<EntityObject, JsonObject>();
+
+    /** The models that there are other entities of when it is saved, as it has another list of what an entity owns. */
+    otherLists(): Model[] {
+        return [...this].flatMap(([entity, changes]) => entity.$model.$ownedFields.filter(({name}) => name in changes).map(({target}) => target));
+    }
+
+    /** The models of what `sender` owns that something is sent of. */
+    changedIn(sender: EntityObject): Model[] {
+        return [...this.json].filter(([entity, json]) => entity !== sender && Object.keys(json).length > 0).map(([entity]) => entity.$model);
+    }
 }
 
 /** What is changed of a field, or of one key of a merged JSON field: what it was set to, or that nothing was. */
@@ -465,7 +487,23 @@ interface Step {
     readonly field: Field;
     readonly key: string | undefined;
     before: State;
-    readonly after: State;
+    after: State;
+}
+
+/** A field that was set, as it was before. */
+interface WasSet {
+    readonly entity: EntityObject;
+    readonly field: Field;
+    readonly before: State;
+}
+
+/** Gives a function that says which fields of the entities have been set since now. */
+function watched(entities: readonly EntityObject[]): () => WasSet[] {
+    const all = entities.flatMap(entity => entity.$model.fieldList.map(field => ({entity, field, before: entity.$stateOf(field)})));
+    return () => all.filter(({entity, field, before}) => {
+        const now = entity.$stateOf(field);
+        return now.isSet !== before.isSet || !Object.is(now.value, before.value);
+    });
 }
 
 /** The fields that are set while the function of a {@link EntityObject.saveChange} runs, as they were before. */
@@ -555,20 +593,17 @@ class Change {
         return scopes;
     }
 
-    /** Runs the hooks, and notes what they set, which belongs to the change. */
-    async withHooks(entities: readonly EntityObject[], prepare: () => Promise<unknown>): Promise<void> {
-        const before = entities.map(entity => new Map(entity.$model.fieldList.map(field => [field, entity.$stateOf(field)])));
-        try {
-            await prepare();
-        } finally {
-            entities.forEach((entity, index) => before[index]!.forEach((state, field) => {
-                const now = entity.$stateOf(field);
-                if (!(now.isSet === state.isSet && Object.is(now.value, state.value))
-                    && !this.#steps.some(step => step.entity === entity && step.field === field)) {
-                    this.#note(entity, field, state);
-                }
-            }));
-        }
+    /** Notes what a hook set itself, which belongs to the change: also another value for what was set before it. */
+    addOwn(set: readonly WasSet[]): void {
+        this.#steps.filter(step => set.some(({entity, field}) => step.entity === entity && step.field === field))
+            .forEach(step => step.after = step.entity.$stateOf(step.field, step.key));
+        this.add(set);
+    }
+
+    /** Notes what was set while a hook waited and is saved too. Of what the change has already, the user may have set it again. */
+    add(set: readonly WasSet[]): void {
+        set.filter(({entity, field}) => !this.#steps.some(step => step.entity === entity && step.field === field))
+            .forEach(({entity, field, before}) => this.#note(entity, field, before));
     }
 
     /** The server has it: what was there before is of no more use to those that came after. */
@@ -691,7 +726,9 @@ function isSameJson(one: unknown, other: unknown): boolean {
         return true;
     }
     if (Array.isArray(one)) {
-        return Array.isArray(other) && one.length === other.length && one.every((item, index) => isSameJson(item, other[index]));
+        return Array.isArray(other) && one.length === other.length
+            // Also a place that nothing was put in, which every() passes over
+            && one.findIndex((item, index) => !isSameJson(item, other[index])) < 0;
     }
     if (!isPlainObject(one) || !isPlainObject(other)) {
         return false;
@@ -804,6 +841,7 @@ export class EntityObject implements Entity {
 
     /** Typed as nearly every id is. It is a text where the model says so, and nothing here may count on a number. */
     get id(): number {
+        this.$trackNew();
         return this.$server.id as number;
     }
 
@@ -834,8 +872,21 @@ export class EntityObject implements Entity {
     }
 
     get isNew(): boolean {
-        const id: EntityId = this.id;
+        this.$trackNew();
+        return this.$hasOwnId();
+    }
+
+    /** Whether its id was made up here. */
+    $hasOwnId(): boolean {
+        const {id} = this.$server;
         return typeof id === "number" ? id < 0 : this.$isTemporary;
+    }
+
+    /** One that is new gets another id when it is saved, and keeps that one. */
+    $trackNew(): void {
+        if (isTracking() && this.$hasOwnId()) {
+            this.$track(this.$model.id);
+        }
     }
 
     get isDirty(): boolean {
@@ -996,34 +1047,47 @@ export class EntityObject implements Entity {
                 answered.$model.$applySaved(answered, row);
             }
             if (answered !== this || !row) {
-                await this.$model.$refresh(this.id);
+                await this.$model.$refresh(this.id).catch((error: unknown) => loadFailed(error, `${this.$model.name} ${this.id}`));
             }
-            await this.$written(true);
+            await this.$written([this.$model]);
             return answered;
         });
     }
 
     /**
      * After the server has taken in a write: has what may be another now fetched again. Where the server tells what is,
-     * the adapter says so instead.
+     * the adapter says so instead. `lists` are the models that there are other entities of, and `owned` those of what the
+     * entity owns that were changed with it. What fails here does not make the write a failed one, as in $applySaved:
+     * whoever is told so does it again.
      */
-    async $written(isOfLists: boolean): Promise<void> {
+    async $written(lists: readonly Model[], owned: readonly Model[] = []): Promise<void> {
         const {$model} = this;
-        const others = new Set<{ readonly revision: Signal<number> }>([
-            ...isOfLists ? [$model] : [], ...$model.affectsListsOf ?? [], ...basedOnAny([$model])]);
+        const written = new Set([$model, ...lists, ...owned]);
+        const affectedLists = ($model.affectsListsOf ?? []) as readonly Model[];
+        const others = new Set([...lists, ...affectedLists,
+            ...[...written, ...affectedLists].flatMap(model => basedOnAny([model]))]);
+        let affected: readonly (Ref<AnyEntity> | null | undefined)[] = [];
         try {
             if (!server.tellsChanges()) {
                 batch(() => {
-                    $model.writes.update(count => count + 1);
+                    written.forEach(model => model.writes.update(count => count + 1));
                     others.forEach(model => model.revision.update(count => count + 1));
                 });
             }
         } catch (error) {
-            // As in $applySaved: what follows from a write does not make it a failed one
             console.error(error);
         }
-        const affected = untracked(() => $model.affects?.(this) ?? []);
-        await Promise.all(affected.flatMap(entity => entity?.reload() ?? []));
+        try {
+            affected = untracked(() => $model.affects?.(this) ?? []);
+        } catch (error) {
+            console.error(error);
+        }
+        await Promise.all((affected as readonly (EntityObject | null | undefined)[]).map(entity => entity?.reload().catch((error: unknown) => {
+            // That there is none any more is an answer
+            if (!(error instanceof NotFoundError)) {
+                loadFailed(error, `${entity.$model.name} ${entity.id}`);
+            }
+        })));
     }
 
     /**
@@ -1054,12 +1118,11 @@ export class EntityObject implements Entity {
             throw new Error(`${saved.$model.name} ${saved.id} is not saved through ${this.$model.name} ${this.id}, `
                 + "which does not own it");
         }
-        const scope = scopes.get(this)!;
         // One after another, as a hook may wait for something
         const prepare = () => [...scopes]
             .filter(([entity]) => entity === this || entity.isNew || untracked(() => entity.isDirty))
-            .reduce((previous, [entity, its]) => previous.then(() => entity.$prepare(its)), Promise.resolve());
-        await (only ? only.change.withHooks([...scopes.keys()], prepare) : prepare());
+            .reduce((previous, [entity]) => previous.then(() => entity.$prepare(scopes, only?.change)), Promise.resolve());
+        await prepare();
         const {$info} = this.$model;
         // What is changed while the request is on its way is not in it, and stays a change after it
         const sent = new Sent();
@@ -1070,8 +1133,9 @@ export class EntityObject implements Entity {
             return this;
         }
         only?.asked();
-        const files = only ? [] : Object.entries(this.$files)
-            .filter(([name]) => scope.has(this.$model.findField(name)?.names ?? [name]));
+        const files = only ? [] : [...sent.keys()].flatMap(entity => Object.entries(entity.$files)
+            .filter(([name]) => scopes.get(entity)?.has(entity.$model.findField(name)?.names ?? [name]))
+            .map(([name, file]) => ({entity, name, file})));
         const wasNew = this.isNew;
         sent.forEach((sending, entity) => entity.$sending = sending);
         try {
@@ -1085,18 +1149,24 @@ export class EntityObject implements Entity {
         only?.change.settle();
         try {
             // One after another, as the server saves the entity with each file
-            await files.reduce((previous, [name, file]) => previous
-                .then(() => server.upload($info, this.id, name, file))
+            await files.reduce((previous, {entity, name, file}) => previous
+                .then(() => {
+                    if (entity.isNew) {
+                        throw new Error(`The file for ${entity.$model.name}.${name} was not sent: the answer to the save of `
+                            + `${this.$model.name} ${this.id} does not say which ${entity.$model.name} is the one that it was chosen for`);
+                    }
+                    return server.upload(entity.$model.$info, entity.id, name, file);
+                })
                 .then(uploaded => {
                     // Another file that was chosen on the way stays chosen, for the next save
-                    if (this.$files[name] === file) {
-                        delete this.$files[name];
+                    if (entity.$files[name] === file) {
+                        delete entity.$files[name];
                     }
-                    this.$model.$applySaved(this, uploaded);
+                    entity.$model.$applySaved(entity, uploaded);
                 }), Promise.resolve());
         } finally {
             // The fields are saved, also when a file is not
-            await this.$written(wasNew);
+            await this.$written([...wasNew ? [this.$model] : [], ...sent.otherLists()], sent.changedIn(this));
         }
         return this;
     }
@@ -1135,25 +1205,40 @@ export class EntityObject implements Entity {
 
     /**
      * Runs the hook of the model before a save. What the hook changes in a field that the save is not of has to be
-     * added to the save or excluded from it there, so that it is never by mistake that a change stays unsaved.
+     * added to the save or excluded from it there, so that it is never by mistake that a change stays unsaved. While
+     * the hook waits for something, the user may go on typing, and nothing tells who has set what: from there on, only
+     * what the save is of is taken for the hook's.
      */
-    async $prepare(scope: Scope): Promise<void> {
+    async $prepare(scopes: ReadonlyMap<EntityObject, Scope>, change?: Change): Promise<void> {
         const model = this.$model;
         if (!model.beforeSave) {
             return;
         }
-        const before = {...this.$changes};
+        const scope = scopes.get(this)!;
         const excluded = new Set<string>();
-        await model.beforeSave(this, {
-            has: field => scope.has(field.names) && untracked(() => field.isDirty(this)),
-            add: (...fields) => fields.forEach(field => scope.add(field.names)),
-            exclude: (...fields) => fields.forEach(field => {
-                scope.exclude(field.names);
-                excluded.add(field.names[0]!);
-            }),
-        });
-        const unsaid = [...new Set([...Object.keys(before), ...Object.keys(this.$changes)])]
-            .filter(name => !Object.is(before[name], this.$changes[name]) && !scope.has([name]) && !excluded.has(name));
+        const wasSet = watched(change ? [...scopes.keys()] : [this]);
+        let own: WasSet[] = [];
+        try {
+            let waiting: void | Promise<void>;
+            try {
+                waiting = model.beforeSave(this, {
+                    has: field => scope.has(field.names) && untracked(() => field.isDirty(this)),
+                    add: (...fields) => fields.forEach(field => scope.add(field.names)),
+                    exclude: (...fields) => fields.forEach(field => {
+                        scope.exclude(field.names);
+                        excluded.add(field.names[0]!);
+                    }),
+                });
+            } finally {
+                own = wasSet();
+                change?.addOwn(own);
+            }
+            await waiting;
+        } finally {
+            change?.add(wasSet().filter(({entity, field}) => scopes.get(entity)!.has([field.name])));
+        }
+        const unsaid = own.filter(({entity, field}) => entity === this && !scope.has([field.name]) && !excluded.has(field.name))
+            .map(({field}) => field.name);
         if (unsaid.length > 0) {
             throw new Error(`${model.name}.beforeSave changed ${unsaid.join(", ")}, which the save is not of: `
                 + "the hook has to add the field to the save or exclude it, with what it is given besides the entity");
@@ -1203,13 +1288,14 @@ export class EntityObject implements Entity {
         if (this.isNew) {
             throw new Error(`${this.$model.name} ${this.id} is new, so the server has nothing to delete`);
         }
+        const owned = this.$ownedChildren().flatMap(child => child.$withOwned()).map(child => child.$model);
         await server.delete(this.$model.$info, this.id);
         batch(() => {
             this.$isDeleted = true;
             this.$server.deleted = true;
             this.$changed(["deleted"]);
         });
-        await this.$written(true);
+        await this.$written([this.$model, ...owned]);
     }
 
     async reload(): Promise<this> {
@@ -1219,21 +1305,22 @@ export class EntityObject implements Entity {
 
     revert(): void {
         batch(() => {
-            this.$ownedChildren().forEach(child => child.revert());
+            const children = this.$ownedChildren();
             const reverted = [...Object.keys(this.$changes), ...Object.keys(this.$files)];
             this.$changes = {};
             this.$files = NOTHING;
+            // Those that are back in a list too, which may have been changed before they were taken out of it
+            new Set([...children, ...this.$ownedChildren()]).forEach(child => child.revert());
             this.$changed(reverted);
         });
     }
 
     $revert(field: Field): void {
         batch(() => {
-            if (field.owned) {
-                this.$ownedChildren(field).forEach(child => child.revert());
-            }
+            const children = this.$ownedChildren(field);
             delete this.$changes[field.name];
             delete this.$files[field.name];
+            new Set([...children, ...this.$ownedChildren(field)]).forEach(child => child.revert());
             this.$changed([field.name]);
         });
     }
@@ -1260,7 +1347,11 @@ export class EntityObject implements Entity {
         const fields = this.$model.fields as Record<string, Field>;
         const settled = Object.keys(sent).filter(name => name in this.$changes && Object.is(this.$changes[name], sent[name])
             && !(fields[name]?.isMerged && isJsonObject(sent[name])));
-        settled.forEach(name => delete this.$changes[name]);
+        settled.forEach(name => {
+            // Until the answer says another thing, which it need not when it does not have all of the row
+            this.$server[name] = this.$changes[name];
+            delete this.$changes[name];
+        });
         this.$changed(settled);
     }
 
@@ -1404,6 +1495,14 @@ export class EntityObject implements Entity {
         sent.set(this, settling);
         for (const field of this.$model.fieldList) {
             const part = scope.of(field.name);
+            const changed = this.$changes[field.name];
+            if (!field.owned && changed instanceof EntityObject && changed.isNew && sent.has(changed) && !sent.json.has(changed)) {
+                // It is sent inside of that one, which has no id yet: its place there says what it belongs to
+                if (part?.all) {
+                    settling[field.name] = changed;
+                }
+                continue;
+            }
             const json = part && this.$sentOf(field, part, scopes, sent);
             if (json !== undefined) {
                 patch[field.name] = json;
@@ -1566,11 +1665,17 @@ function picked(many: Values[], pick: string | undefined): Values | Values[] | n
     return (pick.startsWith("_") ? many.find(one => one.name === pick.slice(1)) : many[Number(pick)]) ?? null;
 }
 
-/** A copy of a JSON object in which the value at the keys is another one. */
-const withValue = (json: unknown, [key = "", ...rest]: string[], value: Json): Json => ({
-    ...(json as JsonObject | null),
-    [key]: rest.length > 0 ? withValue((json as JsonObject | null)?.[key], rest, value) : value,
-});
+/** A copy of a JSON object or list in which the value at the keys is another one. */
+function withValue(json: unknown, [key = "", ...rest]: string[], value: Json): Json {
+    const inner = rest.length > 0 ? withValue((json as JsonObject | null)?.[key], rest, value) : value;
+    if (!Array.isArray(json)) {
+        return {...(json as JsonObject | null), [key]: inner};
+    }
+    if (!/^\d+$/.test(key)) {
+        throw new Error(`A list in JSON has its values by their place, as 0, and none at "${key}"`);
+    }
+    return Array.from({length: Math.max(json.length, Number(key) + 1)}, (_, place) => place === Number(key) ? inner : (json as Json[])[place] ?? null);
+}
 
 /** What a path finds behind a reference: one entity, each of many, or none. */
 type Found = AnyEntity | AnyEntity[] | null;
@@ -2132,7 +2237,8 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
                 this.#keep(entity, json, sent);
                 savesAnswered++;
                 [entity, ...sent.keys()].forEach(written => written.$savedAt = savesAnswered);
-                sent.forEach((changes, changed) => changed.$settle(changes));
+                // One that the answer does not tell the id of is as unsaved as before
+                sent.forEach((changes, changed) => changed.isNew || changed.$settle(changes));
                 entity.$apply(json);
             });
         } catch (error) {
@@ -2275,7 +2381,8 @@ export class Model<T extends Entity<EntityId> = Entity> extends ReadOnlyModel<T>
     /**
      * Runs before an entity of this model is saved, on its own or with its owner, for putting its values in order.
      * A save may be of some fields only: the hook asks `saving` whether a field is sent, and has to add a field that
-     * it changes and that the save is not of, or exclude it. Changing such a field without saying so is an error.
+     * it changes and that the save is not of, or exclude it. Changing such a field without saying so is an error. After
+     * the hook has waited for something it is not noticed, as the user may have changed the field meanwhile.
      */
     beforeSave?(entity: T, saving: Saving<T>): void | Promise<void>;
 

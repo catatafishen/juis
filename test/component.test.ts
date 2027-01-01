@@ -278,3 +278,123 @@ test("a list in another order moves as few elements as it can, and never the one
     assert.equal(document.activeElement, button);
     list.destroy();
 });
+
+const option = (value: string) => h("option", {value}, value.toUpperCase());
+
+test("a select shows the value that it was given, also when its options come later", () => {
+    assert.equal(h("select", {value: "b"}, option("a"), option("b")).el.value, "b");
+    assert.equal(h("select", {value: "b"}, h("optgroup", option("a"), option("b"))).el.value, "b");
+    const options = signal<string[]>([]);
+    const chosen = signal("b");
+    const select = mounted(h("select", {value: () => chosen.value}, each(() => options.value, option)));
+    options.value = ["a", "b", "c"];
+    assert.equal(select.el.value, "b");
+    // It is the same one when the options are made anew, and when they are gone for a while
+    options.value = ["c", "b"];
+    assert.equal(select.el.value, "b");
+    options.value = [];
+    options.value = ["a", "b", "c"];
+    assert.equal(select.el.value, "b");
+    // Nothing chosen is a choice too, when there is an option for it
+    assert.equal(h("select", {value: ""}, option("a"), option("")).el.value, "");
+    const grouped = mounted(h("select", {value: "b"}, h("optgroup", each(() => options.value, option))));
+    options.value = ["c", "b"];
+    options.value = ["a", "c", "b"];
+    assert.equal(grouped.el.value, "b");
+    grouped.destroy();
+    // What the user has chosen since goes before what there was no option for
+    chosen.value = "later";
+    select.el.value = "c";
+    options.value = ["a", "c", "later"];
+    assert.equal(select.el.value, "c");
+    select.destroy();
+});
+
+test("the value of an input is set after what it has to fit, in whatever order they are written", () => {
+    const order: string[] = [];
+    const input = h("input");
+    Object.defineProperty(input.el, "value", {set: () => order.push("value")});
+    const {setAttribute} = input.el;
+    input.el.setAttribute = function (name: string, value: string) {
+        order.push(name);
+        setAttribute.call(this, name, value);
+    };
+    input.set({value: 500, type: "range", max: () => 1000});
+    assert.deepEqual(order, ["type", "max", "value"]);
+});
+
+test("a list or a keyed part can be shown again after something else was in its place", () => {
+    const names = signal(["a"]);
+    const list = each(() => names.value, name => h("li", name));
+    const part = keyed(() => 1, () => h("b", "part"));
+    const view = mounted(h("div", () => names.value.length > 0 ? list() : "Nothing", () => names.value.length > 0 ? part() : null));
+    names.value = [];
+    assert.equal(view.el.textContent, "Nothing");
+    names.value = ["a", "b"];
+    assert.equal(view.el.textContent, "abpart");
+    view.destroy();
+});
+
+test("what is added to a component that was destroyed meanwhile ends at once", () => {
+    const total = signal(1);
+    let runs = 0;
+    const log: string[] = [];
+    const part = mounted(h("div"));
+    part.destroy();
+    assert.equal(part.attached, false);
+    part.effect(() => {
+        runs++;
+        void total.value;
+        return () => log.push("cleanup");
+    });
+    const child = h("p", () => {
+        runs++;
+        return total.value;
+    });
+    part.add(child);
+    part.add(() => {
+        runs++;
+        return total.value;
+    });
+    part.onDestroy(() => log.push("destroyed"));
+    part.onLeave(() => log.push("left"));
+    assert.equal(child.destroyed, true);
+    assert.deepEqual([runs, log], [3, ["cleanup", "destroyed", "left"]]);
+    total.value = 2;
+    assert.equal(runs, 3);
+});
+
+test("a part that fails does not keep the others from being shown, taken out or destroyed", () => {
+    const count = signal(0);
+    const isBroken = signal(false);
+    const fail = (what: string) => () => {
+        throw new Error(what);
+    };
+    const page = h("div");
+    page.effect(() => isBroken.value && fail("broken")());
+    const shown = page.add(h("p", () => count.value));
+    const root = mounted(h("div", page));
+    root.detach(page);
+    count.value = 1;
+    isBroken.value = true;
+    assert.throws(() => root.add(page), /broken/);
+    assert.equal(page.el.parentNode === root.el, true);
+    count.value = 2;
+    assert.equal(shown.el.textContent, "2");
+
+    const names = signal(["a"]);
+    const list = root.add(h("ul", each(() => names.value, name => {
+        const row = h("li", name);
+        row.onDestroy(() => name === "a" && fail("row")());
+        return row;
+    })));
+    assert.throws(() => names.value = ["b", "c"], /row/);
+    assert.equal(list.el.textContent, "bc");
+
+    const [first, second] = [root.add(h("i")), root.add(h("b"))];
+    first.onDestroy(fail("first"));
+    second.onDestroy(fail("second"));
+    assert.throws(() => root.destroy(), /2 parts of a view that was destroyed failed, the first with: first/);
+    assert.deepEqual([page, first, second].map(one => one.destroyed), [true, true, true]);
+    assert.equal(root.el.isConnected, false);
+});

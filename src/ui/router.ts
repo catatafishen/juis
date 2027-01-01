@@ -11,7 +11,28 @@ const currentSearch = signal("");
 export const currentQuery = computed(() => new URLSearchParams(currentSearch.value));
 let basePath = "";
 
-const withoutBase = (path: string) => path.startsWith(basePath) ? path.slice(basePath.length) || "/" : path;
+/** The text of a part of an address, or the part as it is where it is not escaped as it should be, as `100%`. */
+function unescaped(part: string): string {
+    try {
+        return decodeURIComponent(part);
+    } catch {
+        return part;
+    }
+}
+
+/**
+ * The address bar escapes a space and letters such as the `ö` of `/köp`. The application has the path as it is read, and
+ * as it writes it itself. Only what would mean another thing stays escaped, as the slash in `/files/a%2Fb`.
+ */
+const readable = (path: string): string => path.split("/").map(segment => {
+    const text = unescaped(segment);
+    return text === segment ? segment : text.replace(/[%/?#]/g, encodeURIComponent);
+}).join("/");
+
+function withoutBase(pathname: string): string {
+    const [path, base] = [readable(pathname), readable(basePath)];
+    return path.startsWith(base) ? path.slice(base.length) || "/" : path;
+}
 
 function show(path: string, search: string, isArrival = true): void {
     if (isArrival && path !== currentPath.peek()) {
@@ -38,15 +59,21 @@ export function startRouting(base = ""): void {
 /**
  * Shows another address, as a link does. With `replace` it takes the place of the present one in the history, which
  * is for an address that leads on to another and for one that follows what the user does on the page: it does not
- * count as going to another page, so the focus stays where it is.
+ * count as going to another page, so the focus and what is scrolled to stay where they are.
  */
 export function navigate(path: string, options: { replace?: boolean } = {}): void {
     history[options.replace ? "replaceState" : "pushState"](null, "", basePath + path);
-    show(path.split(/[?#]/)[0]!, /\?([^#]*)/.exec(path)?.[1] ?? "", !options.replace);
-    scrollTo(0, 0);
+    // From the address bar, as when the user comes back to it: one address has one form, however a link writes it
+    show(withoutBase(location.pathname), location.search, !options.replace);
+    if (!options.replace) {
+        scrollTo(0, 0);
+    }
 }
 
-/** A link that changes the path without loading the page again. Modified clicks keep their browser meaning. */
+/**
+ * A link that changes the path without loading the page again. Modified clicks keep their browser meaning, and so do a
+ * link with another `target` or a `download` and a click that a listener has prevented.
+ */
 export function link(path: Reactive<string>, props: Props<HTMLAnchorElement>, ...children: Child[]): Component<HTMLAnchorElement>;
 export function link(path: Reactive<string>, ...children: Child[]): Component<HTMLAnchorElement>;
 export function link(path: Reactive<string>, ...content: (Props<HTMLAnchorElement> | Child)[]): Component<HTMLAnchorElement> {
@@ -55,7 +82,9 @@ export function link(path: Reactive<string>, ...content: (Props<HTMLAnchorElemen
     return anchor.set({
         href: () => basePath + target(),
         onclick: (event: MouseEvent) => {
-            if (event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+            const isOfBrowser = event.defaultPrevented || anchor.el.hasAttribute("download")
+                || !["", "_self"].includes(anchor.el.getAttribute("target") ?? "");
+            if (!isOfBrowser && event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
                 event.preventDefault();
                 navigate(untracked(target));
             }
@@ -148,10 +177,10 @@ function match(routes: readonly Route[], path: string): Match | undefined {
         const fits = takesRest ? pattern.length <= segments.length : pattern.length === segments.length;
         const matches = fits && pattern.every((part, index) => {
             if (part.startsWith(":")) {
-                params[part.slice(1)] = decodeURIComponent(segments[index]!);
+                params[part.slice(1)] = unescaped(segments[index]!);
                 return true;
             }
-            return part === segments[index];
+            return unescaped(part) === unescaped(segments[index]!);
         });
         if (matches) {
             return {route: candidate, params, matched: "/" + segments.slice(0, pattern.length).join("/")};

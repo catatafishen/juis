@@ -62,6 +62,9 @@ const PIPES: Record<string, (value: unknown, values: Values) => string> = {
     }).format(new Date(value as string | Date)),
 };
 
+/** The language of a code such as `sv_FI`. It may have three letters, as `fil_PH`, which is not `fi_FI`. */
+const withoutCountry = (code: string): string | undefined => code.split(/[_-]/, 1)[0];
+
 /** The entry for the current language: the exact one, else one of the same language, else English. */
 export function inLanguage<T>(lexicons: Record<string, T>): T {
     const wanted = language.value;
@@ -69,7 +72,7 @@ export function inLanguage<T>(lexicons: Record<string, T>): T {
     if (exact !== undefined && exact !== null) {
         return exact;
     }
-    const sameLanguage = Object.keys(lexicons).find(code => code.slice(0, 2) === wanted.slice(0, 2));
+    const sameLanguage = Object.keys(lexicons).find(code => withoutCountry(code) === withoutCountry(wanted));
     return (lexicons[sameLanguage ?? "en_US"] ?? Object.values(lexicons)[0])!;
 }
 
@@ -98,8 +101,10 @@ export function lexicon<T extends Phrases>(lexicons: Record<string, T>): (key: P
         }
         return phrase.replace(/\${([^}]*)}/g, (_, expression: string) => {
             const [path, ...pipes] = expression.split("|");
-            const value = pipes.reduce<unknown>((piped, pipe) => PIPES[pipe]!(piped, values), lookup(path!, values, read) ?? "");
-            return String(value as string | number);
+            const value = lookup(path!, values, read) ?? "";
+            // What is missing is left out, and is no date and not the number 0
+            const shown = value === "" ? value : pipes.reduce<unknown>((piped, pipe) => PIPES[pipe]!(piped, values), value);
+            return String(shown as string | number);
         });
     };
 }

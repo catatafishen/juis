@@ -297,3 +297,33 @@ test("a field that is shown under its name for want of a label is misuse, told o
     });
     assert.deepEqual(told.map(message => message.split(" ")[0]), ["Shelf.height"]);
 });
+
+test("many behind a reference are an empty cell while it is missing, and a required list has something in it", () => {
+    interface Group extends Entity {
+        name: string | null;
+    }
+
+    interface Member extends Entity {
+        groups: Ref<Group>[];
+    }
+
+    interface Membership extends Entity {
+        member: Ref<Member> | null;
+        groups: Ref<Group>[];
+    }
+
+    const Group = new Model<Group>("RequiredGroup", "groups", {name: "string"});
+    const Member = new Model<Member>("GroupMember", "members", {groups: {to: "RequiredGroup", many: true}});
+    const Membership = new Model<Membership>("Membership", "memberships", {
+        member: {to: "GroupMember"}, groups: {to: "RequiredGroup", many: true},
+    });
+    present(Group, {});
+    present(Member, {});
+    present(Membership, {fields: {groups: {required: true, label: "Groups", problem: () => "should not be asked about"}}});
+    presentDefaults(defaults());
+    assert.equal(cellOf(Membership.fieldAt("member.groups"), Membership.ingest({id: 1, member: null, groups: []})), "");
+    const membership = Membership.create({});
+    assert.match(problemOf(Membership.fields.groups, membership)!, /^Groups is a required field/);
+    membership.groups = [Group.ingest({id: 1, name: "A"})];
+    assert.equal(problemOf(Membership.fields.groups, membership), "Groups should not be asked about");
+});

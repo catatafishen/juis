@@ -2,6 +2,8 @@ import type {
     Adapter, Condition, ConditionValue, EntityId, FieldInfo, Json, JsonObject, ListRequest, ModelField, ModelInfo, Row,
 } from "juis/data";
 
+import {loadFailed} from "../data/failures.ts";
+
 /** An adapter for a server that speaks OData, the OASIS standard for REST: https://www.odata.org. */
 
 declare module "juis/data" {
@@ -282,6 +284,34 @@ export function odata({url, version, keys = "parentheses", references = "expande
         return row;
     }
 
+    /**
+     * The row as it is after a write that the server has done. That it cannot be read does not make the write a failed one,
+     * which would be done again, and so make another entity: the entity then has what was sent, and what is `known`.
+     */
+    async function readBack(model: ModelInfo, known: Row): Promise<Row> {
+        try {
+            return await saved(model, known.id);
+        } catch (error) {
+            loadFailed(error, `${model.name} ${known.id}`);
+            return known;
+        }
+    }
+
+    /** The id in the address that the server tells of an entity, which may be one that only reaches it from the inside. */
+    function idIn(model: ModelInfo, address: string): EntityId | undefined {
+        const last = address.replace(/[?#].*$/, "").split("/").at(-1)!;
+        const key = /\((?:id=)?(.*)\)$/.exec(last)?.[1];
+        try {
+            const text = decodeURIComponent(key ?? last);
+            if (model.fields[0]!.kind === "number") {
+                return /^\d+$/.test(text) ? Number(text) : undefined;
+            }
+            return key === undefined ? keys === "segments" ? text : undefined : /^'(.*)'$/.exec(text)?.[1]!.replaceAll("''", "'");
+        } catch {
+            return undefined;
+        }
+    }
+
     /** The values as OData has them in a body, where an entity that is there already is told by its address. */
     function bodyOf(model: ModelInfo, values: JsonObject, isChange: boolean): JsonObject {
         const references = new Map(referencesOf(model));
@@ -362,18 +392,19 @@ export function odata({url, version, keys = "parentheses", references = "expande
                 if (!made) {
                     throw new Error(`The server made a ${model.name} and says neither what it is nor where`);
                 }
-                const {id} = await read(following(addressOf(model.path), made));
-                return saved(model, id as EntityId);
+                const id = idIn(model, made) ?? (await read(following(addressOf(model.path), made))).id as EntityId;
+                return readBack(model, {id});
             }
             const row = rowOf(model, JSON.parse(text) as JsonObject, inPlace);
-            return isWhole(model) ? row : saved(model, row.id);
+            return isWhole(model) ? row : readBack(model, row);
         },
 
         async change(model, id, changes, extras) {
             refuseOthers(extras);
             const response = await ask("PATCH", addressOf(keyed(model, id), writeOptions(model)), bodyOf(model, changes, true));
             const text = await response.text();
-            return text === "" || !isWhole(model) ? saved(model, id) : rowOf(model, JSON.parse(text) as JsonObject, inPlace);
+            const row = text === "" ? {id} : rowOf(model, JSON.parse(text) as JsonObject, inPlace);
+            return text === "" || !isWhole(model) ? readBack(model, row) : row;
         },
 
         async delete(model, id) {
@@ -388,7 +419,7 @@ export function odata({url, version, keys = "parentheses", references = "expande
 
         async upload(model, id, field, file) {
             await ask("PUT", addressOf(`${keyed(model, id)}/${field}`), file);
-            return saved(model, id);
+            return readBack(model, {id});
         },
 
         // A bound action, under the name that the server has for it, which many services want with their namespace
@@ -400,7 +431,7 @@ export function odata({url, version, keys = "parentheses", references = "expande
                 return undefined;
             }
             const row = rowOf(answered, JSON.parse(text) as JsonObject, inPlace);
-            return isWhole(answered) ? row : gives ? saved(gives, row.id) : undefined;
+            return isWhole(answered) ? row : gives ? readBack(gives, row) : undefined;
         },
     };
 }
