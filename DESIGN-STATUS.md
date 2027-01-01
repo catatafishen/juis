@@ -28,6 +28,9 @@ for an error that cannot be put right in another way, and the notes of the relea
 - how it is declared what a write changes: `basedOn`, `affectsListsOf`, `affects`;
 - the OData adapter.
 
+**What has changed since**, against the first list: a list in the `changes` that an adapter gets is what was done to it, and
+no longer all that is in it. As the first beta had it, a line that somebody else had added was lost by the next save.
+
 It becomes 2.0 when the three applications have been in normal use for some weeks without a change to one of these that
 breaks them.
 
@@ -129,6 +132,12 @@ Documented as they are when the documentation is written.
   query loads more by either. The adapter has to say what a field that is not in a row means. Options of an application are
   declared in `ListExtras` and `SaveExtras`. An adapter for a
   REST server is in `examples/rest`, to copy, and its tests are those of the data layer.
+- **A change of a list** is what was added, changed and removed, in `changes` in the place of the list, with the order only
+  when something was moved. It was the whole list, where one that was missing was to be removed, and so nothing told
+  what the user had removed from what the page had not seen. Only the page knows that, so it has to say it. The words
+  are those of OData and of any database, and not of one server. A server that only takes whole lists has `whole()`. New
+  ones have no key that an answer has to repeat: they are known by their order, and by their values beside those
+  of others.
 - **Ready-made adapters** are for published standards only, each an entry point of its own. OData is the first, as it is the
   one that says how a filter is written. JSON:API leaves filters, pages and totals to each server, so an adapter for it
   would need those from the application; it waits for an application that needs it, as PostgREST does.

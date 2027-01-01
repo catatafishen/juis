@@ -1,10 +1,13 @@
 import {batch, computed, isTracking, readUntracked, type Signal, signal, untracked} from "../core/signals.ts";
-import {type ListRequest, type ModelField, type ModelInfo, needsOperation, NotFoundError, server} from "./adapter.ts";
+import {
+    type ListChanges, type ListRequest, type ModelField, type ModelInfo, needsOperation, NotFoundError, type Row, server,
+} from "./adapter.ts";
 import type {ListExtras, SaveExtras} from "./extras.ts";
 import {loadFailed} from "./failures.ts";
 import {type Filter, infoOf} from "./filter.ts";
 import {Followed} from "./followed.ts";
 import type {Json, JsonObject} from "./json.ts";
+import {doneAgain, doneTo} from "./lists.ts";
 import type {KeepingUp} from "./query.ts";
 
 /**
@@ -400,7 +403,7 @@ export interface Entity<Id extends EntityId = number> extends ReadOnlyEntity<Id>
      * it when the server refuses, so that nobody has to type it again.
      *
      * The function sets fields of this entity and of what it owns, and changes its lists. It cannot be `async`. Exactly
-     * what it sets is sent, whatever else is not saved, but a list that is sent goes as it is. It shows at once. When the
+     * what it sets is sent, whatever else is not saved, but of a list all that was done to it. It shows at once. When the
      * save fails, that alone is as it was before, unless it has been set again since, the entity is fetched again, as the
      * server may have saved it when no answer came, and the error is thrown.
      */
@@ -444,7 +447,8 @@ export interface SaveOptions<T = unknown> extends SaveExtras {
     /**
      * The entity that owns this one, directly or through what it owns, when this one is saved with its owner and has
      * no address of its own: `item.save({throughOwner: bill})`. The request is the owner's, and of the owner and of what
-     * else it owns nothing is sent. A list on the way goes as it is, though, so a row that is new in it is made.
+     * else it owns nothing is sent. Of a list on the way all that was done to it is, though, so a row that is new in it
+     * is made.
      */
     throughOwner?: Entity<EntityId>;
 }
@@ -1365,7 +1369,10 @@ export class EntityObject implements Entity {
             this.$server[name] = this.$changes[name];
             delete this.$changes[name];
         });
-        this.$changed(settled);
+        // What was done to a list since then was done to the one that was sent
+        const lists = Object.keys(sent).filter(name => fields[name]?.many && name in this.$changes);
+        lists.forEach(name => this.$server[name] = sent[name]);
+        this.$changed([...settled, ...lists]);
     }
 
     $withOwned(): EntityObject[] {
@@ -1473,6 +1480,8 @@ export class EntityObject implements Entity {
             }
             if (field.isMerged) {
                 this.$rebase(field, value);
+            } else if (field.many) {
+                this.$rebaseList(field, known as EntityObject[], value as EntityObject[]);
             }
             this.$server[name] = value;
             changed.push(name);
@@ -1499,6 +1508,31 @@ export class EntityObject implements Entity {
         } else {
             this.$changes[field.name] = rebased;
         }
+    }
+
+    /**
+     * Does what was done to a list here to the list that the server has now, so that what somebody else added or took
+     * away is shown, and is not taken back by the next save from here. What is on its way was done to it as well, and
+     * so was what a {@link saveChange} may still take back.
+     */
+    $rebaseList({name}: Field, before: readonly EntityObject[], saved: readonly EntityObject[]): void {
+        const {$changes, $sending = {}} = this;
+        const again = (list: unknown) => doneAgain(before, list as EntityObject[], saved);
+        const isAsSent = name in $changes && $changes[name] === $sending[name];
+        if (name in $sending) {
+            $sending[name] = again($sending[name]);
+        }
+        if (name in $changes) {
+            $changes[name] = isAsSent ? $sending[name] : again($changes[name]);
+            if (!(name in $sending) && sameValue($changes[name], saved, false)) {
+                delete $changes[name];
+            }
+        }
+        const state = ({isSet, value}: State): State => ({isSet, value: isSet ? again(value) : saved});
+        this.$steps?.filter(step => step.field.name === name).forEach(step => {
+            step.before = state(step.before);
+            step.after = state(step.after);
+        });
     }
 
     /**
@@ -1552,7 +1586,8 @@ export class EntityObject implements Entity {
                 }
             } else if (name in patch) {
                 const part = patch[name]!;
-                whole[name] = field.isMerged && isJsonObject(part) && isJsonObject(saved) ? {...saved, ...part} : part;
+                whole[name] = field.many ? field.toJson(settling[name])
+                    : field.isMerged && isJsonObject(part) && isJsonObject(saved) ? {...saved, ...part} : part;
             } else if (saved !== undefined) {
                 whole[name] = field.toJson(saved);
             }
@@ -1565,6 +1600,9 @@ export class EntityObject implements Entity {
             sent: Sent): Json | undefined {
         const isChange = field.name in this.$changes;
         const value = untracked(() => this.$read(field));
+        if (field.many && !this.$hasOwnId()) {
+            return field.owned || part.all ? this.$sentOfList(field, value as EntityObject[], scopes, sent) : undefined;
+        }
         if (field.owned) {
             const children = [value as EntityObject | EntityObject[] | null ?? []].flat()
                 .map(child => child.$ownedJson(scopes, sent));
@@ -1582,6 +1620,26 @@ export class EntityObject implements Entity {
             return Object.keys(within).length > 0 ? within : undefined;
         }
         return part.all ? field.toJson(value) : undefined;
+    }
+
+    /** What was done to a list, and to what is owned in it, or undefined when that is nothing. See {@link ListChanges}. */
+    $sentOfList(field: Field, now: readonly EntityObject[], scopes: ReadonlyMap<EntityObject, Scope>, sent: Sent): ListChanges | undefined {
+        const isNew = (child: EntityObject) => child.$hasOwnId();
+        const patches = new Map(field.owned ? now.map(child => [child, child.$patch(scopes, sent)]) : []);
+        const changed = now.filter(child => !isNew(child) && Object.keys(patches.get(child) ?? {}).length > 0)
+            .map(child => ({id: child.id, ...patches.get(child)}));
+        // One that an answer did not tell the id of is in the list and still to be made
+        const {added, removed, isArranged} = doneTo((this.$serverValue(field) as EntityObject[]).filter(child => !isNew(child)), now);
+        if (!(field.name in this.$changes) && added.length + changed.length === 0) {
+            return undefined;
+        }
+        const places = new Map(added.map((child, index) => [child, {added: index}]));
+        return {
+            added: field.owned ? added.map(child => isNew(child) ? patches.get(child)! : child.id) : field.toJson(added) as EntityId[],
+            changed,
+            removed: removed.map(child => child.id),
+            ...isArranged && {order: now.map(child => isNew(child) ? places.get(child)! : child.id)},
+        };
     }
 
     /** What stands for a child in the save of its owner: what is sent of it with its id, or only the id. */
@@ -2263,7 +2321,7 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
     }
 
     /** `sent` has the changes that the save sent, of the entity and of the children it owns. */
-    $applySaved(entity: EntityObject, json: JsonObject, sent: ReadonlyMap<EntityObject, Record<string, unknown>> = new Map()): void {
+    $applySaved(entity: EntityObject, json: JsonObject, sent = new Sent()): void {
         try {
             batch(() => {
                 this.#keep(entity, json, sent);
@@ -2314,12 +2372,10 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
     }
 
     /**
-     * Gives a saved entity the id of the server, and so the new children that were sent with it: they stay the
-     * objects that the page works with, and keep what was changed in them while the save was on its way. The server
-     * makes the new children in the order they were sent, so the ones it tells of for the first time are those, by
-     * rising id. Ids that are texts say nothing of an order, so there it is the order of the answer.
+     * Gives a saved entity the id of the server, and so the new children that were sent with it, at any depth: they
+     * stay the objects that the page works with, and keep what was changed in them while the save was on its way.
      */
-    #keep(entity: EntityObject, json: JsonObject, sent: ReadonlyMap<EntityObject, unknown>): void {
+    #keep(entity: EntityObject, json: JsonObject, sent: Sent): void {
         if (json.id !== null && json.id !== undefined && json.id !== entity.id) {
             const id = this.#checked(json.id);
             this.#entities.delete(entity.id);
@@ -2330,15 +2386,58 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
         }
         this.fieldList.filter(field => field.owned && field.name in json).forEach(field => {
             const target = field.target as Model;
-            const created = entity.$ownedChildren(field).filter(child => child.isNew && sent.has(child));
-            const arrived = [json[field.name]].flat()
-                .filter((item): item is JsonObject & { id: EntityId } => isJsonObject(item)
-                    && ["number", "string"].includes(typeof item.id) && !target.#entities.has(item.id as EntityId))
-                .sort((one, other) => target.#hasTextIds ? 0 : Number(one.id) - Number(other.id));
-            if (created.length === arrived.length) {
-                created.forEach((child, index) => target.#keep(child, arrived[index]!, sent));
-            }
+            const rows = [json[field.name]].flat().filter((item): item is Row => isJsonObject(item)
+                && ["number", "string"].includes(typeof item.id));
+            // What was sent, as one may have been taken out of the list again since
+            const list = sent.get(entity)?.[field.name] as EntityObject | EntityObject[] | null | undefined ?? entity.$ownedChildren(field);
+            const children = [list].flat().filter(child => sent.has(child));
+            const made = children.filter(child => child.$hasOwnId());
+            const arrived = target.#madeOf(made, rows.filter(row => !target.#entities.has(row.id)), sent);
+            const known = new Map(rows.map(row => [row.id, row]));
+            children.forEach(child => {
+                const row = child.$hasOwnId() ? arrived.get(child) : known.get(child.id);
+                if (row) {
+                    target.#keep(child, row, sent);
+                }
+            });
         });
+    }
+
+    /**
+     * Which row was made of which new entity, of the rows that were not known here. The server makes them in the order
+     * they were sent, so that is by rising id. Ids that are texts say nothing of an order, so there it is the order of
+     * the answer. When there are more rows, somebody else has made some: each entity then has the row with the values
+     * that were sent, and of several such the last, as what others made was there before. With fewer rows than entities
+     * nothing says which one is missing.
+     */
+    #madeOf(entities: readonly EntityObject[], rows: readonly Row[], sent: Sent): Map<EntityObject, Row> {
+        const sorted = [...rows].sort((one, other) => this.#hasTextIds ? 0 : Number(one.id) - Number(other.id));
+        const made = new Map<EntityObject, Row>();
+        if (sorted.length < entities.length) {
+            return made;
+        }
+        let end = sorted.length;
+        for (let index = entities.length - 1; index >= 0; index--) {
+            const entity = entities[index]!;
+            // As many rows as there are entities before this one are left to those
+            const differences = sorted.slice(index, end).map(row => this.#differences(sent.json.get(entity)!, row));
+            end = index + differences.lastIndexOf(Math.min(...differences));
+            made.set(entity, sorted[end]!);
+        }
+        return made;
+    }
+
+    /** How many of the values that were sent the row has not. */
+    #differences(values: JsonObject, row: Row): number {
+        const idOf = (value: Json | undefined) => isJsonObject(value) ? value.id : value ?? null;
+        return this.fieldList.filter(field => {
+            if (!(field.name in values) || field.owned || field.many) {
+                return false;
+            }
+            const [value, other] = [values[field.name]!, row[field.name] ?? null];
+            return field.isRelation ? idOf(value) !== idOf(other)
+                : !sameValue(field.fromJson(value), field.fromJson(other), field.kind === "json");
+        }).length;
     }
 
     get #hasTextIds(): boolean {

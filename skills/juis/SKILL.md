@@ -92,6 +92,9 @@ sources under `node_modules/juis/src` are documented and are the reference.
     `maxRows` that grows. `query.total` may be undefined. An adapter never leaves out a part of a request that it cannot do: it throws. It
     gives `get` without the rows that do not exist, and throws for nothing else than failures. Where the server lists only an
     id, `list` gives that id and never `{id}`, which would be an entity without values: JuiS gets what it does not know.
+    In the `changes` of a save, a list is what was done to it: `{added, changed, removed, order}`, the type `ListChanges`. Send
+    that to the server and have it do only that. Never turn it into the whole list, which removes what somebody else added;
+    a server that takes nothing else gets it from `whole()`.
 19. **What the user does is a create, a change, a delete or an action of a model, in this order of preference.** Making
     something (an order, a message, a proposal, an item in a queue) is `create({…}).save()`, deciding a value is setting
     the field and `save()`, taking back is `delete()`, and what sets no value is `Model.action("name")`, declared once

@@ -30,8 +30,9 @@ save changes besides, as the balance of the customer, is [declared once](#what-i
 the model, and not in each place that saves.
 
 **Several people on the same records.** Ann marks an invoice as paid while Sam corrects its number. Only `{paid: true}`
-is sent for Ann, so Sam's number stays, even if Ann's page still showed the old one. What Ann has typed and not saved
-stays when new values come from the server. [Lists are the exception](#when-others-change-the-same-entity) to know of.
+is sent for Ann, so Sam's number stays, even if Ann's page still showed the old one. If Sam adds a line to the invoice,
+it stays when Ann moves or removes others. What Ann has typed and not saved stays when new values come from the server.
+Only [in the same field](#when-others-change-the-same-entity) does the last save win.
 
 **Decisions that the server may refuse**: to approve, to move a card, to take a seat, to make a move in a game.
 `saveChange` shows the decision at once and takes back that alone if it is refused. Saves of one entity are sent one
@@ -391,11 +392,12 @@ h("button", {type: "button", disabled: () => pay.busy.value, onclick: () => pay.
   brings what the others have saved. Of a `{json: "merged"}` field the same holds for each of its keys.
 - **What is not saved here stays too.** New values from the server show at once, except in the fields that are changed
   here and not saved.
-- **In the same field the last save wins**, and nobody is told.
-- **A list is sent as a whole.** When a line of a bill is changed, the save names every line that the bill has here, and
-  the server removes the others. So a line that somebody else added meanwhile is lost, while what they changed in a line
-  stays. The same goes for a list of references. Where several people add at the same time, let each line be saved by
-  itself: `bill: {to: "Bill"}` in the line, and no owned list in the bill.
+- **What they did to a list stays**, of what the entity owns and of what it refers to. A save says [what was added, changed
+  and removed](#a-change-of-a-list) in the list here, and the server leaves the rest. A line that somebody else added is
+  shown here when the list is fetched, also among changes that are not saved. One that somebody else removed is gone here
+  too, with what was changed in it.
+- **In the same field the last save wins**, and nobody is told. So it is with the order of a list when both have moved
+  something in it.
 
 ### Everything the server sends is a model
 
@@ -626,7 +628,7 @@ commands beside it. It is an example and cannot be imported.
 - **`absentFields`** says what it means that a row lacks a field: `"empty"` if the server leaves out what has no value, or
   `"unsent"` if it writes null for that. There is no default, as the wrong one shows values that are gone.
 - **`whole()`** gives all that is known of the entity with this save in it, and all that it owns in full, for a server that
-  replaces: a `PUT`, or a list in a JSON Merge Patch.
+  replaces: a `PUT`, or a [list in a JSON Merge Patch](#a-change-of-a-list).
 - **What ends in a `?` is for writing.** An application that only reads leaves it out.
 - **`afterWrite()`** takes the place of what JuiS works out by itself after a write, from `basedOn` and `affectsListsOf`. A
   server that tells in its answer which models have changed is right more often: keep that when the answer comes, and
@@ -637,8 +639,8 @@ commands beside it. It is an example and cannot be imported.
   by the `kind` of the field.
 - **The filter is a tree** of `{kind: "every", of: […]}`, `{kind: "compare", field, operator, value}` and so on, see the
   type `Condition`. It is not there when every row is asked for, and a list of no rows is not asked for at all.
-- **What an owned child in `changes` looks like**: its id with its changes when it changed, its id alone when it did not,
-  no id when it is new. One that is not listed is gone.
+- **What an entity owns is in `changes`** as its id with its changes, or as an object without an id when it is new. Of a
+  list there is [what was done to it](#a-change-of-a-list).
 - **What fails is thrown** as an `Error` with a message that can be shown. Trying again is up to the adapter, and what
   writes must not be sent twice.
 - **To work offline**, `list` and `get` keep each answer in the browser, and give the last one for the same request when the
@@ -648,6 +650,48 @@ commands beside it. It is an example and cannot be imported.
 - **What has no value fits no comparison** but the one with null, not even `!=`.
 
 An answer that is not what an adapter gives is refused where it comes in, with the operation and the model in the message.
+
+#### A change of a list
+
+In the place of a list, `changes` has what was done to it. The type is `ListChanges`:
+
+```js
+// Juice was added first, the price of 2 was changed, and 1 was removed
+changes.items = {
+    added: [{name: "Juice", price: 4}],
+    changed: [{id: 2, price: 9}],
+    removed: [1],
+    order: [{added: 0}, 2],
+};
+```
+
+- **The server does that and leaves the rest as it is**: an insert, an update or a delete for each. What others added to the
+  list, or changed or moved in it, is then not lost. As with any request, it has to see to it that what is changed and
+  removed belongs to the entity.
+- **`order`** is there only when something was moved, or added in another place than last. It has all that the user sees in
+  the list, and `{added: 0}` is the first of `added`. What is not in it was added by somebody else, and is best left after
+  the one that it came after: that is where JuiS shows it. Without `order`, the added ones come last.
+- **In a list of references**, `added` and `removed` have ids, and `changed` is empty.
+- **The answer** is the whole row as always. JuiS finds the new ones in it by itself, if the server makes them in the
+  order of `added`.
+- **The first three are always there**, so nobody has to ask whether they are. In `create` a list is a plain list, as all of
+  it is new.
+
+A server that only takes a list as a whole gets it from `whole()`. What somebody else has added since it was fetched is
+then lost:
+
+```ts
+async change(model, id, changes, _extras, whole) {
+    const all = whole();
+    const lists = model.fields.filter(({name, reference}) => reference?.many && name in changes);
+    const body = {...changes, ...Object.fromEntries(lists.map(({name}) => [name, all[name]!]))};
+    return send<Row>("PATCH", `${model.path}/${id}`, body);
+}
+```
+
+Where each line has an address of its own, and a save would be several requests, let it be an entity of its own: with
+`bill: {to: "Bill"}` in the line and no list in the bill. Otherwise a save may fail halfway, and trying again would add a
+line twice.
 
 What a server takes besides is added to the options by the application. The compiler then knows it wherever a list is
 asked for or an entity saved, and the adapter gets it as `extras`:
@@ -683,6 +727,9 @@ connect(odata({url: "/api", version: "4.01", headers: () => ({Authorization: `Be
 
 - **`version`** has to be said. 4.0 has no `in`, and does not let what an entity owns be changed together with it: the
   adapter fails for such a save.
+- **`lists`** has to be said before a list is changed: `"delta"` for a server of 4.01 that takes what was added, changed and
+  removed, as `items@delta`, and `"whole"` for one that does not, which then removes what somebody else added meanwhile. A
+  server that does not know `@delta` passes over it without an error, so the adapter does not guess.
 - **The path of a model** is the name of its entity set, and the names of the fields are those of the properties. The key
   has to be a property `id` that is a number or a text.
 - **`keys: "segments"`** is for a server that has `Bills/7` in place of `Bills(7)`, and **`references: "in place"`** for one

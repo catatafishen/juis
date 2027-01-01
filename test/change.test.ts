@@ -2,6 +2,7 @@ import {beforeEach, test} from "node:test";
 import assert from "node:assert/strict";
 import {effect} from "../src/core/signals.ts";
 import {type Adapter, connect, type Entity, type JsonObject, Model, type Ref, type Row} from "../src/data.ts";
+import {changedList} from "./listServer.ts";
 
 interface Line extends Entity {
     text: string | null;
@@ -54,10 +55,7 @@ const own: Adapter = {
             row.extra = {...row.extra as object, ...extra as object};
         }
         if (lines) {
-            row.lines = (lines as (JsonObject | number)[]).map(line => {
-                const known = (row.lines as JsonObject[]).find(one => one.id === (typeof line === "number" ? line : line.id));
-                return typeof line === "number" ? known! : {id: lineId++, ...known, ...line};
-            });
+            row.lines = changedList(row.lines as JsonObject[], lines, values => ({id: lineId++, ...values}));
         }
         return structuredClone(row);
     },
@@ -192,11 +190,11 @@ test("a change is of what the entity owns too, as locking a bill with its lines"
     assert.deepEqual([bill.locked, one.locked, two.locked, one.text], [false, false, false, "typed"]);
     calls = [];
     await lock();
-    assert.equal(calls.at(-1), `{"locked":true,"lines":[{"id":${one.id},"locked":true},{"id":${two.id},"locked":true}]}`);
+    assert.equal(calls.at(-1), `{"locked":true,"lines":{"added":[],"changed":[{"id":${one.id},"locked":true},{"id":${two.id},"locked":true}],"removed":[]}}`);
     assert.deepEqual([bill.locked, one.locked, one.text, Line.fields.locked.isDirty(one)], [true, true, "typed", false]);
     calls = [];
     await two.saveChange(line => line.text = "2", {throughOwner: bill});
-    assert.deepEqual(calls, [`{"lines":[${one.id},{"id":${two.id},"text":"2"}]}`]);
+    assert.deepEqual(calls, [`{"lines":{"added":[],"changed":[{"id":${two.id},"text":"2"}],"removed":[]}}`]);
 });
 
 test("lines are added and removed, and come back when that is refused", async () => {
@@ -206,7 +204,9 @@ test("lines are added and removed, and come back when that is refused", async ()
     refusals = [no];
     await assert.rejects(swap());
     assert.deepEqual([bill.lines, bill.isDirty], [[one, two], false]);
+    calls = [];
     await swap();
+    assert.deepEqual(calls, [`{"lines":{"added":[{"text":"new"}],"changed":[],"removed":[${one.id}]}}`]);
     assert.deepEqual(bill.lines.map(line => line.text), ["two", "new"]);
     assert.equal(bill.isDirty, false);
 });
@@ -335,7 +335,7 @@ test("what somebody else saved meanwhile stays, in other fields, keys and lines,
     calls = [];
     await bill.save();
     assert.deepEqual(calls.map(call => JSON.parse(call) as unknown),
-        [{note: "Ann's", extra: {a: 2}, lines: [{id: bill.lines[0]!.id, text: "Ann's"}, bill.lines[1]!.id]}]);
+        [{note: "Ann's", extra: {a: 2}, lines: {added: [], changed: [{id: bill.lines[0]!.id, text: "Ann's"}], removed: []}}]);
     assert.deepEqual([row.price, row.locked, row.note], [8, true, "Ann's"]);
     assert.deepEqual([bill.price, bill.locked, bill.lines.map(line => line.text)], [8, true, ["Ann's", "Sam's again"]]);
 });

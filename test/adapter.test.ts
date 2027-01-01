@@ -6,6 +6,7 @@ import {
     type Json, like, type ListRequest, lt, Model, ne, NotFoundError, onLoadFailure, Query, type ReadOnlyEntity, ReadOnlyModel, type Ref,
     type Row, some, sum,
 } from "../src/data.ts";
+import {changedList} from "./listServer.ts";
 
 interface Author extends Entity<string> {
     name: string | null;
@@ -109,7 +110,10 @@ const inMemory: Required<Omit<Adapter, "afterWrite">> = {
     },
     async change(model, id, changes) {
         calls.push(`change ${model.name} ${id} ${JSON.stringify(changes)}`);
-        const row = withIds({...tableOf(model.name).get(id), ...changes});
+        const known = tableOf(model.name).get(id)!;
+        const row = {...known, ...changes, ...changes.chapters && {
+            chapters: changedList(known.chapters as Json[], changes.chapters, values => ({id: nextId++, ...values})),
+        }} as Row;
         tableOf(model.name).set(id, row);
         return row;
     },
@@ -163,7 +167,7 @@ test("an entity is created, changed, given a file and deleted through the adapte
     await book.delete();
     assert.deepEqual(calls, [
         `create Book {"title":"Emma","out":"1815-12-23","chapters":[{"title":"One"}]}`,
-        `change Book 100 {"pages":400,"chapters":[{"id":101,"title":"First"},{"title":"Two"}]}`,
+        `change Book 100 {"pages":400,"chapters":{"added":[{"title":"Two"}],"changed":[{"id":101,"title":"First"}],"removed":[]}}`,
         "upload Book 100 cover emma.png",
         "delete Book 100",
     ]);

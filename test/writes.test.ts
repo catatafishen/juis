@@ -66,9 +66,9 @@ const own: Adapter = {
         calls.push(`create ${model.name} ${JSON.stringify(values)}`);
         return rowOf(nextId++, values);
     },
-    async change(model, id, changes) {
+    async change(model, id, changes, _extras, whole) {
         calls.push(`change ${model.name} ${JSON.stringify(changes)}`);
-        return rowOf(id as number, changes);
+        return rowOf(id as number, {...changes, ...changes.items && {items: whole().items!}});
     },
     async delete(model) {
         calls.push(`delete ${model.name}`);
@@ -296,7 +296,7 @@ test("a file that was chosen for what an entity owns is sent when the entity is 
     assert.deepEqual(calls, [`change Bill {"number":2}`]);
     calls = [];
     await bill.save();
-    assert.deepEqual(calls, [`change Bill {"items":[41,{"name":"b"}]}`, "upload Item.photo known.png", "upload Item.photo made.png"]);
+    assert.deepEqual(calls, [`change Bill {"items":{"added":[{"name":"b"}],"changed":[],"removed":[]}}`, "upload Item.photo known.png", "upload Item.photo made.png"]);
     assert.deepEqual([known.photo, made.photo, made.isNew, bill.isDirty], ["/files/known.png", "/files/made.png", false, false]);
 
     known.chooseFile(Item.fields.photo, new File(["x"], "again.png"));

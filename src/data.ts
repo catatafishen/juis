@@ -1,7 +1,7 @@
 /** Models and their entities, filters, lists that follow their options, and the adapter that reaches the server. */
 export {connect, NotFoundError} from "./data/adapter.ts";
 export type {
-    Adapter, Comparison, Condition, ConditionValue, FieldInfo, ListAnswer, ListRequest, ModelField, ModelInfo, Row,
+    Adapter, Comparison, Condition, ConditionValue, FieldInfo, ListAnswer, ListChanges, ListRequest, ModelField, ModelInfo, Row,
 } from "./data/adapter.ts";
 // Not by name: an application adds to these interfaces, which the compiler allows for what a module exports so
 export * from "./data/extras.ts";

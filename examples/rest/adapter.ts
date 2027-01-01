@@ -133,6 +133,7 @@ export const restAdapter: Adapter = {
         return (await api.request<Answer<Row>>("POST", createAt ?? model.path, {body: {...values, ...more}})).data;
     },
 
+    // The server takes the changes of a list as JuiS has them: what was added, changed and removed, and the order
     async change(model, id, changes, {more}) {
         return (await api.request<Answer<Row>>("PATCH", addressOf(model, id), {body: {id, ...changes, ...more}})).data;
     },

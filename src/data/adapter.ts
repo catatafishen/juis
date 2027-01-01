@@ -50,6 +50,31 @@ export interface ModelInfo {
  */
 export type Row = JsonObject & { id: EntityId };
 
+/**
+ * What a save changes in a list, of what an entity owns or refers to. It is in `changes` in the place of the list, and has
+ * nothing of what was not changed: others may have added to the list, or moved or removed what is in it. It is plain JSON,
+ * so a server may be sent it as it is, and an adapter reads it with `changes.items as ListChanges`.
+ */
+export type ListChanges = {
+    /**
+     * What is in the list from now on, in this order. What is owned and new is an object of its values without an id, as
+     * in `create`, and its own lists are lists there. What the server has already is its id alone, as in a list of what the
+     * entity refers to, and an owned one that was in the list of another entity.
+     */
+    added: (JsonObject | EntityId)[];
+    /** The id of each owned one that was changed, and its changes, as in `changes`. Empty for what is referred to. */
+    changed: Row[];
+    /** What is in the list no longer. What is owned has no other place, so it is deleted. One that is gone already is no error. */
+    removed: EntityId[];
+    /**
+     * Every one that the user sees in the list, in their order, and `{added: 0}` for the first of `added` where it has no id.
+     * It is there when one was moved, or added in another place than last. Without it, those that are in the list stay as
+     * they are and the added ones come last. One that is missing from it was added by somebody else. JuiS shows such a one
+     * after the one that it came after, until the answer says where it is.
+     */
+    order?: (EntityId | { added: number })[];
+};
+
 /** A value that a field is compared with, written as in a {@link Row}. */
 export type ConditionValue = string | number | boolean | null;
 export type Comparison = "=" | "!=" | "<" | "<=" | ">" | ">=";
@@ -157,17 +182,18 @@ export interface Adapter {
     create?(model: ModelInfo, values: JsonObject, extras: SaveExtras): Promise<Row>;
 
     /**
-     * Changes what is in `changes` and nothing else, and gives the entity as the server has it afterwards. Of what it
-     * owns, all are listed when one of them changed: one that changed is its id with its changes, one that did not is
-     * its id alone, one that is new is an object without an id, and one that is not listed is gone. Of a merged JSON
-     * field, only the keys that changed are there. It is empty when the application saves for the sake of the extras.
+     * Changes what is in `changes` and nothing else, and gives the entity as the server has it afterwards. Of a list, it
+     * has what was done to it, as {@link ListChanges}. Of the only one of its kind that it owns, it has the id with the
+     * changes, an object without an id for a new one, the id alone for another one that is there already, or null. Of a merged JSON field, only the keys that changed are there. It is empty when
+     * the application saves for the sake of the extras.
      *
-     * New ones are known again in the answer by their order: by rising id where ids are numbers, and otherwise as they
-     * are listed.
+     * The new ones in a list are known again in the answer by their order: by rising id where ids are numbers, and
+     * otherwise as they are listed. Where the answer has one that somebody else added too, they are known by their values.
      *
      * `whole` gives all of the entity as it is to be, for a server that puts one in the place of another, or that takes a
      * list only as a whole, as JSON Merge Patch does: each field that is known, with what this save changes in it, and
-     * everything that it owns as an object with all of its fields. What is changed and not in this save is not in it.
+     * everything that it owns as an object with all of its fields. What is changed and not in this save is not in it. What
+     * others added to a list in the meantime is not in it either, and such a server then deletes it.
      */
     change?(model: ModelInfo, id: EntityId, changes: JsonObject, extras: SaveExtras, whole: () => JsonObject): Promise<Row>;
 

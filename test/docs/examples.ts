@@ -7,7 +7,7 @@ import {
     Component, each, h, isAt, keyed, lazyRoute, link, route, type RouteContext, type RoutedView, router, startRouting,
 } from "../../src/ui.ts";
 import {
-    type Adapter, asc, connect, type Entity, eq, every, ge, loadAndRead, Model, onLoadFailure, Query, readOnly, type ReadOnlyEntity, ReadOnlyModel, type Ref,
+    type Adapter, asc, connect, type Entity, eq, every, ge, type JsonObject, type ListChanges, loadAndRead, Model, onLoadFailure, Query, readOnly, type ReadOnlyEntity, ReadOnlyModel, type Ref,
     type Row, setOnCreate,
 } from "../../src/data.ts";
 import {odata} from "../../src/adapters/odata.ts";
@@ -83,8 +83,8 @@ export function customerPage(customerId: () => number): Component {
     return page;
 }
 
-const send = async <Answer>(method: string, address: string): Promise<Answer> => {
-    const response = await fetch(`/api/${address}`, {method});
+const send = async <Answer>(method: string, address: string, body?: JsonObject): Promise<Answer> => {
+    const response = await fetch(`/api/${address}`, {method, ...body && {body: JSON.stringify(body)}});
     if (!response.ok) {
         throw new Error(await response.text());
     }
@@ -105,6 +105,21 @@ const adapter: Adapter = {
     },
 };
 connect(adapter);
+connect({
+    ...adapter,
+    async change(model, id, changes, _extras, whole) {
+        const all = whole();
+        const lists = model.fields.filter(({name, reference}) => reference?.many && name in changes);
+        const body = {...changes, ...Object.fromEntries(lists.map(({name}) => [name, all[name]!]))};
+        return send<Row>("PATCH", `${model.path}/${id}`, body);
+    },
+});
+export const listChanges: ListChanges = {
+    added: [{name: "Juice", price: 4}],
+    changed: [{id: 2, price: 9}],
+    removed: [1],
+    order: [{added: 0}, 2],
+};
 connect(odata({url: "/api", version: "4.01", headers: () => ({Authorization: `Bearer ${count.value}`})}));
 connect({...odata({url: "/api", version: "4.0"}), upload: undefined});
 

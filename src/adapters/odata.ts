@@ -1,5 +1,5 @@
 import type {
-    Adapter, Condition, ConditionValue, EntityId, FieldInfo, Json, JsonObject, ListRequest, ModelField, ModelInfo, Row,
+    Adapter, Condition, ConditionValue, EntityId, FieldInfo, Json, JsonObject, ListChanges, ListRequest, ModelField, ModelInfo, Row,
 } from "juis/data";
 
 import {loadFailed} from "../data/failures.ts";
@@ -23,6 +23,13 @@ export interface ODataOptions {
      * cannot change what an entity owns together with it.
      */
     readonly version: "4.0" | "4.01";
+    /**
+     * How a service of 4.01 takes a change of a list, of what an entity owns or refers to. `"delta"` is what was added,
+     * changed and removed, as `items@delta`. `"whole"` is for a service that does not take that: it is sent the list as it
+     * is to be, and removes what somebody else added in the meantime. It has to be said before a list is changed, as a
+     * service that does not know `@delta` passes over it without an error.
+     */
+    readonly lists?: "delta" | "whole";
     /** How one entity is addressed: `Bills(7)`, which every service understands, or `Bills/7`, which some of 4.01 do. */
     readonly keys?: "parentheses" | "segments";
     /**
@@ -56,6 +63,7 @@ export class ODataError extends Error {
     }
 }
 
+const isObject = (json: Json): json is JsonObject => typeof json === "object" && json !== null && !Array.isArray(json);
 const slashed = (path: string): string => path.replaceAll(".", "/");
 const quoted = (text: string): string => `'${text.replaceAll("'", "''")}'`;
 
@@ -185,7 +193,9 @@ function refuseOthers(extras: object): void {
  * The key of every entity type has to be a property `id`, a number or a text. A field that JuiS calls `customer` is the
  * navigation property `customer`, so names are the same on both sides.
  */
-export function odata({url, version, keys = "parentheses", references = "expanded", headers, send = (address, init) => fetch(address, init)}: ODataOptions): Required<Omit<Adapter, "afterWrite">> {
+export function odata({
+    url, version, lists, keys = "parentheses", references = "expanded", headers, send = (address, init) => fetch(address, init),
+}: ODataOptions): Required<Omit<Adapter, "afterWrite">> {
     const root = url.replace(/\/+$/, "");
     const inPlace = references === "in place";
     const keyed = (model: ModelInfo, id: EntityId): string => keys === "segments" ? `${model.path}/${encodeURIComponent(id)}`
@@ -312,8 +322,11 @@ export function odata({url, version, keys = "parentheses", references = "expande
         }
     }
 
-    /** The values as OData has them in a body, where an entity that is there already is told by its address. */
-    function bodyOf(model: ModelInfo, values: JsonObject, isChange: boolean): JsonObject {
+    /**
+     * The values as OData has them in a body, where an entity that is there already is told by its address. They are
+     * changes where `whole` is given, which has all of the entity.
+     */
+    function bodyOf(model: ModelInfo, values: JsonObject, whole?: () => JsonObject): JsonObject {
         const references = new Map(referencesOf(model));
         return Object.fromEntries(Object.entries(values).map(([name, value]) => {
             const reference = references.get(name);
@@ -321,12 +334,16 @@ export function odata({url, version, keys = "parentheses", references = "expande
                 return [name, value];
             }
             const {to, owned, many} = reference;
-            if (version === "4.0" && isChange && (owned || many)) {
+            if (version === "4.0" && whole && (owned || many)) {
                 throw new Error(`OData 4.0 cannot change ${model.name}.${name} together with the entity, which 4.01 can. `
                     + "Put a change of your own in place of the one of the adapter.");
             }
+            if (many && whole) {
+                return listOf(model, name, reference, value as ListChanges, () => whole()[name] as Json[]);
+            }
             if (owned) {
-                const child = (one: Json) => typeof one === "object" && one !== null ? bodyOf(to, one as JsonObject, isChange) : {id: one};
+                const child = (one: Json) => !isObject(one) ? {id: one}
+                    : bodyOf(to, one, whole && "id" in one ? () => whole()[name] as JsonObject : undefined);
                 return [name, Array.isArray(value) ? value.map(child) : value === null ? null : child(value)];
             }
             const address = (id: Json) => keyed(to, id as EntityId);
@@ -335,6 +352,36 @@ export function odata({url, version, keys = "parentheses", references = "expande
             }
             return [name, Array.isArray(value) ? value.map(id => ({"@id": address(id)})) : value === null ? null : {"@id": address(value)}];
         }));
+    }
+
+    /** What was done to a list, under the name that OData has for it. */
+    function listOf(model: ModelInfo, name: string, {to, owned}: Reference, {added, changed, removed, order}: ListChanges,
+                    whole: () => Json[]): [string, Json] {
+        const path = `${model.name}.${name}`;
+        const told = (id: EntityId): JsonObject => owned ? {id} : {"@id": keyed(to, id)};
+        const changes = new Map(changed.map(row => [row.id, row]));
+        if (lists === "whole") {
+            return [name, whole().map(one => {
+                if (isObject(one) && !("id" in one)) {
+                    return bodyOf(to, one);
+                }
+                const id = (isObject(one) ? one.id : one) as EntityId;
+                return changes.has(id) ? bodyOf(to, changes.get(id)!, () => one as JsonObject) : told(id);
+            })];
+        }
+        if (lists !== "delta") {
+            throw new Error(`${path} was changed, and the adapter has not been told how the service takes a change of a list. Say `
+                + `odata({lists: "delta"}) if it takes what was added, changed and removed, as ${name}@delta, or "whole" if it `
+                + "only takes all of the list, and then removes what somebody else added in the meantime.");
+        }
+        if (order && added.length + changed.length + removed.length === 0) {
+            throw new Error(`OData cannot say that what is in ${path} was moved. Declare a field of ${to.name} for its place, and sort by it.`);
+        }
+        return [`${name}@delta`, [
+            ...removed.map(id => ({"@removed": {reason: owned ? "deleted" : "changed"}, ...told(id)})),
+            ...added.filter(one => isObject(one) || !changes.has(one)).map(one => isObject(one) ? bodyOf(to, one) : told(one)),
+            ...changed.map(row => bodyOf(to, row, () => whole().find(one => isObject(one) && one.id === row.id) as JsonObject)),
+        ]];
     }
 
     /** The answer to a write has what was asked for in 4.01 only, so what refers to others is read again before that. */
@@ -385,7 +432,7 @@ export function odata({url, version, keys = "parentheses", references = "expande
 
         async create(model, values, extras) {
             refuseOthers(extras);
-            const response = await ask("POST", addressOf(model.path, writeOptions(model)), bodyOf(model, values, false));
+            const response = await ask("POST", addressOf(model.path, writeOptions(model)), bodyOf(model, values));
             const text = await response.text();
             if (text === "") {
                 const made = response.headers.get("Location") ?? response.headers.get("OData-EntityId");
@@ -399,9 +446,9 @@ export function odata({url, version, keys = "parentheses", references = "expande
             return isWhole(model) ? row : readBack(model, row);
         },
 
-        async change(model, id, changes, extras) {
+        async change(model, id, changes, extras, whole) {
             refuseOthers(extras);
-            const response = await ask("PATCH", addressOf(keyed(model, id), writeOptions(model)), bodyOf(model, changes, true));
+            const response = await ask("PATCH", addressOf(keyed(model, id), writeOptions(model)), bodyOf(model, changes, whole));
             const text = await response.text();
             const row = text === "" ? {id} : rowOf(model, JSON.parse(text) as JsonObject, inPlace);
             return text === "" || !isWhole(model) ? readBack(model, row) : row;

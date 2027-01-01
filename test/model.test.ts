@@ -167,7 +167,7 @@ test("a save sends only what changed, with references as ids", async () => {
         method: "PATCH",
         url: "/api/bills/4",
         headers: {"content-type": "application/json"},
-        body: {id: 4, number: 2, contact: 11, items: [40, {id: 41, price: 3}]},
+        body: {id: 4, number: 2, contact: 11, items: {added: [], changed: [{id: 41, price: 3}], removed: []}},
     }]);
     assert.equal(bill.isDirty, false);
     assert.equal(bill.items[1]!.price, 3);
@@ -619,7 +619,7 @@ test("new children stay the same objects when they are saved, with what was chan
     assert.equal(second.price, 7);
     const calls = serverAnswering({data: {id: 814, items: [{id: 817, price: 7}, 815, 816]}});
     await bill.save();
-    assert.deepEqual(calls[0]!.body, {id: 814, items: [{id: 817, price: 7}, 815, 816]});
+    assert.deepEqual(calls[0]!.body, {id: 814, items: {added: [], changed: [{id: 817, price: 7}], removed: []}});
 });
 
 test("a field says whether its value is unsaved, also at a path and for what the entity owns", async () => {
@@ -708,7 +708,7 @@ test("a save of some fields sends those, also of what the entity owns, and leave
     assert.deepEqual(dirty(), ["note", "main.text", "lines"]);
 
     await job.save({only: [lines]});
-    assert.deepEqual(calls[2]!.body, {id: 880, lines: [{id: 882, text: "First", price: 5}, 883]});
+    assert.deepEqual(calls[2]!.body, {id: 880, lines: {added: [], changed: [{id: 882, text: "First", price: 5}], removed: []}});
     assert.deepEqual(dirty(), ["note", "main.text"]);
 
     await job.save();
@@ -861,7 +861,7 @@ test("a hook says what it adds to a save and what it keeps out, and may not chan
     account.name = "Third";
     afterwards = "silent";
     await owner.save();
-    assert.deepEqual(calls[2]!.body, {id: 896, accounts: [{id: 895, name: "Third", checked: true}]});
+    assert.deepEqual(calls[2]!.body, {id: 896, accounts: {added: [], changed: [{id: 895, name: "Third", checked: true}], removed: []}});
     assert.deepEqual(sent.at(-1), [false, true]);
 });
 
@@ -980,7 +980,7 @@ test("what an entity owns is saved through it, and takes nothing else of the own
     second.text = "Second";
     const calls = serverAnswering({data: {id: 890, lines: [{id: 891, text: "First", price: 1}, 892]}});
     assert.equal(await first.save({only: [BillItem.fields.text], throughOwner: job}), first);
-    assert.deepEqual(calls[0], {...calls[0], method: "PATCH", body: {id: 890, lines: [{id: 891, text: "First"}, 892]}});
+    assert.deepEqual(calls[0], {...calls[0], method: "PATCH", body: {id: 890, lines: {added: [], changed: [{id: 891, text: "First"}], removed: []}}});
     assert.match(calls[0]!.url, /jobs\/890$/);
     assert.equal(first.price, 2);
     assert.ok(BillItem.fields.price.isDirty(first));

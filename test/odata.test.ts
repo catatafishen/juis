@@ -50,7 +50,7 @@ const send = (url: string, init: ODataRequest): Promise<Response> => {
     const answer = answers.shift();
     return Promise.resolve(answer instanceof Response ? answer : new Response(JSON.stringify(answer)));
 };
-const adapterOf = (options: Partial<ODataOptions> = {}) => odata({url: "/api/", version: "4.01", send, ...options});
+const adapterOf = (options: Partial<ODataOptions> = {}) => odata({url: "/api/", version: "4.01", lists: "delta", send, ...options});
 const adapter = adapterOf();
 connect(adapter);
 const EXPAND = "$expand=customer($select=id),payers($select=id),items($expand=product($select=id))";
@@ -169,9 +169,49 @@ test("an entity is created and changed with what it owns, and refers to others b
         number: 1, customer: {"@id": "Customers('ada')"}, items: [{text: "One", product: {"@id": "Customers('p')"}}],
     });
     assert.deepEqual(asked[1]!.body, {
-        customer: null, payers: [{"@id": "Customers('bo')"}], items: [{id: 71, text: "First"}, {id: 72}],
+        "customer": null, "payers@delta": [{"@id": "Customers('bo')"}], "items@delta": [{id: 71, text: "First"}],
     });
     assert.equal(asked[1]!.init.headers.Prefer, "return=representation");
+});
+
+test("a list is changed as the service takes it, which has to be said", async () => {
+    const [ada, bo, cy] = ["ada", "bo", "cy"].map(id => Customer.ingest({id, name: id})) as [Customer, Customer, Customer];
+    const row = {id: 60, number: 1, payers: [{id: "ada"}, {id: "bo"}], items: [{id: 61, text: "One"}, {id: 62, text: "Two"}, {id: 63, text: "Three"}]};
+    const change = (bill: Bill) => {
+        const [one, two] = bill.items as [Item, Item];
+        one.product = bo;
+        bill.items = [Item.create({text: "New", product: ada}), one, two];
+        bill.payers = [bo, cy];
+    };
+    const product = {"@id": "Customers('bo')"};
+    const bill = Bill.ingest(row);
+    change(bill);
+    answers = [{...row, items: [{id: 64, text: "New"}, {id: 61, text: "One", product: {id: "bo"}}, {id: 62, text: "Two"}]}];
+    await bill.save();
+    assert.deepEqual(asked[0]!.body, {
+        "items@delta": [
+            {"@removed": {reason: "deleted"}, "id": 63}, {text: "New", product: {"@id": "Customers('ada')"}}, {id: 61, product},
+        ],
+        "payers@delta": [{"@removed": {reason: "changed"}, "@id": "Customers('ada')"}, {"@id": "Customers('cy')"}],
+    });
+    bill.items = [...bill.items].reverse();
+    await assert.rejects(bill.save(), /cannot say that what is in Bill\.items was moved\. Declare a field of Item/);
+    assert.equal(asked.length, 1);
+
+    Object.assign(adapter, adapterOf({lists: "whole"}));
+    const other = Bill.ingest({...row, id: 50, items: [{id: 51, text: "One"}, {id: 52, text: "Two"}, {id: 53, text: "Three"}]});
+    change(other);
+    answers = [{id: 50}];
+    await other.save();
+    assert.deepEqual(asked[1]!.body, {
+        items: [{text: "New", product: {"@id": "Customers('ada')"}}, {id: 51, product}, {id: 52}],
+        payers: [product, {"@id": "Customers('cy')"}],
+    });
+
+    Object.assign(adapter, odata({url: "/api/", version: "4.01", send}));
+    other.payers = [];
+    await assert.rejects(other.save(), /Bill\.payers was changed, and the adapter has not been told .*payers@delta, or "whole"/);
+    assert.equal(asked.length, 2);
 });
 
 test("4.0 binds references in its own way, is read again after a write, and says what it cannot do", async () => {
