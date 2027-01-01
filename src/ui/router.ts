@@ -5,6 +5,12 @@ import {type Child, Component, h, keptByCaller, type Props} from "./component.ts
 export const currentPath = signal("/");
 const currentSearch = signal("");
 /**
+ * What the address that the application shows names after its `#`, as `storage` of `/settings#storage`, or an empty
+ * text. The page is scrolled to that element by itself. This is for a view that has more to do with it, as to open what
+ * the element is in, or to mark it.
+ */
+export const currentHash = signal("");
+/**
  * The parameters after the `?` of the address the application shows: `currentQuery.value.get("tab")`. A view is
  * kept and shown again under another query, so it reads this in a function and not `location.search` as it is built.
  */
@@ -40,9 +46,10 @@ function withoutBase(pathname: string): string {
  */
 let wantedSection = "";
 
-const wantSection = () => wantedSection = unescaped(location.hash.slice(1));
+const hashOfAddress = () => unescaped(location.hash.slice(1));
+const wantSection = () => wantedSection = hashOfAddress();
 
-/** Scrolls to the element that the address names, and gives it, if it is there. It may come until all views are there. */
+/** Scrolls to the element that the address names, and gives it, if it is there. It may come until all views are whole. */
 function showSection(): HTMLElement | null {
     const section = wantedSection ? document.getElementById(wantedSection) : null;
     if (section) {
@@ -52,7 +59,7 @@ function showSection(): HTMLElement | null {
         }
     }
     // Later it would be a jump of a page that the user reads
-    if (section || once(() => trail.value.every(kept => kept.title() !== undefined))) {
+    if (section || once(() => trail.value.every(kept => kept.isWhole()))) {
         wantedSection = "";
     }
     return section;
@@ -73,6 +80,7 @@ function show(path: string, search: string, isArrival = true): void {
     batch(() => {
         currentPath.value = path;
         currentSearch.value = search.replace(/^\?/, "");
+        currentHash.value = hashOfAddress();
     });
 }
 
@@ -101,8 +109,8 @@ export function startRouting(base = ""): void {
  * where it is then, and so does what is scrolled to while the path is the same, as when a search follows what is typed.
  * Another path is another page, which is shown from its top.
  *
- * An address that ends in the id of an element, as `/settings#storage`, is shown from that element, once the view is
- * there and its title is known. The address that is shown already gets no second place in the history.
+ * An address that ends in the id of an element, as `/settings#storage`, is shown from that element, once it is there:
+ * see {@link RoutedView.isReady}. The address that is shown already gets no second place in the history.
  */
 export function navigate(path: string, options: { replace?: boolean } = {}): void {
     if (new URL(basePath + path, document.baseURI).href !== location.href) {
@@ -183,6 +191,12 @@ export interface RoutedView {
      */
     readonly title: string | null | (() => string | null | undefined);
     readonly content: Component;
+    /**
+     * Whether all of the view is there, where a part of it comes with data: `() => !query.loading.value`, which a fetch that
+     * fails ends too. Until it is, an element that the address names is waited for. Nothing else waits for this, and a
+     * view that does not say it is all there once its title is known.
+     */
+    readonly isReady?: () => boolean;
 }
 
 type View<Pattern extends string> = (context: RouteContext<Pattern>) => RoutedView;
@@ -295,6 +309,10 @@ class Kept {
         const view = this.view.value;
         return view && read(view.title);
     }
+
+    isWhole(): boolean {
+        return this.title() !== undefined && this.view.value?.isReady?.() !== false;
+    }
 }
 
 /** The views that are shown, from the outermost to the innermost. */
@@ -331,12 +349,12 @@ function arrive(): void {
 /**
  * Puts the focus on the heading of what the user came to, as the browser does with a new document: the keyboard goes
  * on from there, and a screen reader says where it is. It is the innermost view that was not shown before, once it is
- * known what it is called, and the element that the address names, if it names one. A focus that the user or the view
- * has moved meanwhile is left alone.
+ * known what it is called, and the element that the address names, if it names one, which is waited for. A focus that
+ * the user or the view has moved meanwhile is left alone.
  */
 function moveFocus(): void {
     const view = once(() => trail.value).findLast(kept => !arrival?.left.includes(kept));
-    if (!arrival || !view || view === arrival.placed?.view || once(() => view.title()) === undefined) {
+    if (!arrival || wantedSection || !view || view === arrival.placed?.view || once(() => view.title()) === undefined) {
         return;
     }
     const active = document.activeElement;
@@ -393,6 +411,11 @@ export class Router<Patterns extends string> extends Component {
                 const parts = trail.value.map(kept => kept.title()).reverse();
                 if (parts.length > 0) {
                     document.title = [...parts, read(name)].filter(Boolean).join(" · ");
+                }
+            });
+            this.effect(() => {
+                // Runs again when there is another view, and when more of one is there
+                if (trail.value.map(kept => kept.isWhole()).length > 0) {
                     // After all that follows the address has caught up, so that the view is in its place
                     queueMicrotask(() => {
                         showSection();

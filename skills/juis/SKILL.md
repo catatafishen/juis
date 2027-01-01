@@ -23,8 +23,8 @@ sources under `node_modules/juis/src` are documented and are the reference.
    - attributes, classes, styles: `{disabled: () => !bill.paid, class: {"is-active": () => tab.value === "a"}}`
 
    The address is such a value too. A routed view is built once and kept, and is shown again under another
-   address: read `rest()` and `currentQuery.value.get("tab")` in a function, and never `location.search` or
-   `location.pathname`, which nothing follows.
+   address: read `rest()`, `currentQuery.value.get("tab")` and `currentHash.value` in a function, and never
+   `location.search`, `location.hash` or `location.pathname`, which nothing follows.
 3. **`once(() => …)` means "as it is now, on purpose".** Use it where a stale value is what is meant: which entity
    an address stands for, the layout that configuration decides, what a form starts with. Do not use it to silence
    the error; ask first whether the place should follow the value.
@@ -35,7 +35,8 @@ sources under `node_modules/juis/src` are documented and are the reference.
 6. **Structure that depends on a value takes `keyed`; a list takes `each`.** The builder gets the key as its
    argument and must not read the value again. A plain function child that builds components is rebuilt whenever
    anything it read changes, including everything read while building them, so use it for text and for choosing
-   between components that already exist. `keyed`, `each` and the options of a `Query` take a function only; an
+   between components that already exist. Where nothing is to be shown they return `null`, and never an empty or hidden
+   element in its place. `keyed`, `each` and the options of a `Query` take a function only; an
    attribute, a label or the address of a `link` takes a plain value or a function (`Reactive<T>`).
    **Never make a component in a `computed`**: no view owns it there, so it would never be destroyed. A `computed` gives
    data, and the function child, `keyed` or `each` that reads it makes the component.
@@ -72,7 +73,9 @@ sources under `node_modules/juis/src` are documented and are the reference.
     views and the name of the application. `null` adds nothing, and a function that gives `undefined` means "not known
     yet", so give it a text when there is no such entity. Never set `document.title`, and never move the focus after a
     navigation: the router does both. Give each view an `h1`, which is what gets the focus. Do not scroll to a part of a
-    page yourself: `link("/settings#storage", …)` does, and waits for it while the title is not known yet.
+    page yourself: `link("/settings#storage", …)` does. Where that part comes with data, give the view
+    `isReady: () => !query.loading.value`, which is waited for, and leave the title as it is. Not `isAnswered`, which
+    stays false when the fetch fails. To open what the part is in, or to mark it, read `currentHash.value`.
 17. **One router for each view, and a nested one takes the context**: `router(routes, context)`. What is beside or
     outside of the router follows the address and never the view: `isAt("/bills/*")` for the current item of a menu,
     `pages.paramsOf("/customers/:id/*")?.id` for a parameter, `context.rest()` inside a view. Do not compare

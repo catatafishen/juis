@@ -18,7 +18,7 @@ Until it is on npm, install the built package of a [release](https://github.com/
 its address:
 
 ```sh
-npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.23/juis-2.0.0-alpha.23.tgz
+npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.24/juis-2.0.0-alpha.24.tgz
 ```
 
 npm 12 fetches from an address outside the registry only where a project asks for it: put `allow-remote=root` in
@@ -94,8 +94,9 @@ keyed(() => bill.paid, paid => paid ? h("p", "Paid") : payButton(bill))
 each(() => query.rows.value, bill => billRow(bill))
 ```
 
-A function child may also return a list of components that it has already, `() => [name, isOpen.value && details]`, of
-which `null`, `undefined` and `false` are left out.
+Where there is nothing to show, `keyed` and a function child return `null`, `undefined` or `false`, and no empty element
+is needed: `keyed(() => bill.paid, paid => paid ? null : payButton(bill))`. A function child may also return a list of
+components that it has already, `() => [name, isOpen.value && details]`, of which those are left out.
 
 What is often a constant takes a plain value or a function, typed `Reactive<T>`: an attribute, a label, the address
 of a `link`. What is there only to follow a value takes a function and nothing else: the options of a `Query`, the
@@ -671,9 +672,12 @@ export default function customer(context: RouteContext<"/customers/:id/*">): Rou
   what was shown has been deleted: where only the query changes, as with a search that follows what is typed, the page
   stays where it is.
 - **An address may name an element**: `link("/settings#storage", "Storage")` shows the page from the element with that
-  `id`, also when its module has to be fetched first. An element that comes with the data of the page is waited for while
-  the title is not known yet, so such a page gives `undefined` as its title until then. To an element of the page itself,
-  `h("a", {href: "#storage"}, "Storage")` is enough.
+  `id`, also when its module has to be fetched first. Where the element comes with data, the view says when all of it
+  is there: `{title: "Settings", content, isReady: () => !query.loading.value}`. Only that element waits for it. To an
+  element of the page itself, `h("a", {href: "#storage"}, "Storage")` is enough.
+- **`currentHash.value`** is what the address names, for a view that has more to do with it: to clear a filter that hides
+  the element, or to mark it with `class: {"is-wanted": () => currentHash.value === key}`. The `:target` of a stylesheet
+  does not match what a link of the router names.
 - **A link to the page that is shown** shows it from its top and adds nothing to the history, as in any browser.
 - **One router for each view.** Two at once are an error: it could not be known which of them names the page. What is
   beside the router follows the address in a function: `context.rest()` in a view, and `isAt(pattern)` anywhere.
@@ -692,8 +696,8 @@ export default function customer(context: RouteContext<"/customers/:id/*">): Rou
   route that ends in `/*` has one view for everything under it, and its `rest()` says what follows. `rest()` only
   changes while that view is the one shown.
 - **So a view never reads the address while it is built.** What can differ between two visits is read in a
-  function: `rest()` for what follows the route, and `currentQuery.value.get("tab")` for a parameter after the
-  `?`. The query is no part of the path: `navigate("/bills?tab=open")` shows the view of `/bills`, and every place
+  function: `rest()` for what follows the route, `currentQuery.value.get("tab")` for a parameter after the
+  `?`, and `currentHash.value` for what follows the `#`. The query is no part of the path: `navigate("/bills?tab=open")` shows the view of `/bills`, and every place
   that read `currentQuery` runs again.
 - **Leaving, coming back and ending.** The effects of a view wait while it is out of the page. What an effect started
   goes on, as it cleans up only when it runs again or ends. So what must not go on behind another page is started in

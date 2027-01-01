@@ -22,6 +22,33 @@ test("a keyed child is made again for another key only, and what it made before 
     assert.deepEqual(made.map(component => component.destroyed), [true, false]);
 });
 
+test("a keyed child may show nothing for a key", () => {
+    const open = signal(0);
+    let made = 0;
+    const box = Component.mount(h("div", "a", keyed(() => open.value % 3, key => {
+        made++;
+        return key === 0 ? null : key === 1 ? h("b", "one") : undefined;
+    }), "z"));
+    assert.deepEqual([box.el.textContent, made], ["az", 1]);
+    // The same key
+    open.value = 3;
+    assert.deepEqual([box.el.textContent, made], ["az", 1]);
+    open.value = 1;
+    const one = box.el.querySelector("b");
+    assert.equal(box.el.textContent, "aonez");
+    open.value = 4;
+    assert.ok(box.el.querySelector("b") === one, "another element");
+    open.value = 2;
+    assert.deepEqual([box.el.textContent, made], ["az", 3]);
+    box.destroy();
+
+    // One that always makes something is said to
+    const always: () => Component = keyed(() => open.value, () => h("i"));
+    assert.ok(always() instanceof Component);
+    // @ts-expect-error a text is not made, but given by a function child of its own
+    keyed(() => open.value, () => "text");
+});
+
 test("what is built reads a value that can change where it is followed, or once, and anything else is an error", () => {
     const name = signal("Bill");
     const items = signal<string[]>([]);

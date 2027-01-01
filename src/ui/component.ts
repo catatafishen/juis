@@ -657,14 +657,15 @@ export function h<K extends Tag>(spec: TagSpec<K>, ...content: (Props<HTMLElemen
 
 /**
  * A function child that is made again only when its key is another value, whatever else `make` reads:
- * `keyed(() => bill.locked, locked => billForms(bill, locked))`. What it made before is destroyed then.
+ * `keyed(() => bill.locked, locked => billForms(bill, locked))`. What it made before is destroyed then. For a key that
+ * nothing is shown for, `make` gives null, undefined or false.
  */
-export function keyed<K>(key: () => K, make: (key: K) => Component): () => Component {
-    let made: { key: K; component: Component } | undefined;
+export function keyed<K, Made extends Component | Nothing>(key: () => K, make: (key: K) => Made): () => Made {
+    let made: { key: K; component: Made } | undefined;
     return () => {
         const next = key();
         // One that the function child showed something else in the place of was destroyed with that
-        if (!made || made.component.destroyed || !Object.is(made.key, next)) {
+        if (!made || (made.component && made.component.destroyed) || !Object.is(made.key, next)) {
             made = {key: next, component: buildingLater(() => make(next))};
         }
         return made.component;

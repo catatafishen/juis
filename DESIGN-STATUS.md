@@ -30,9 +30,9 @@ Documented as they are when the documentation is written.
 - **Router**: a route is the whole of its address, unless its pattern ends in `/*`. The parameters of a pattern are
   typed. A view that is left is kept and shown again, never destroyed for being old. A view is `{title, content}`: the
   title is required, and the routers join those of nested views. The router moves the focus, and scrolls to the element
-  that an address names. There is one router for each view, and a nested one takes the context of its view. The shown
-  view cannot be asked for from outside, since what is outside would then depend on what the view happens to be: it
-  follows the address, with `isAt` and `paramsOf`.
+  that an address names, which it waits for until the view says that it is ready (`isReady`). There is one router for
+  each view, and a nested one takes the context of its view. The shown view cannot be asked for from outside, since
+  what is outside would then depend on what the view happens to be: it follows the address, with `isAt` and `paramsOf`.
 - **Events and actions**: typed event tokens (`eventType`), `Action` for what runs on a click and may fail.
 - **Data**: a model for everything that the server sends and that has an id, stored or worked out, with a schema that is
   generated from the server. An id is a number, or a text where the model says so. One object per entity, one object per field, `Ref<T>` for

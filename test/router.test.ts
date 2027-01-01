@@ -2,8 +2,10 @@ import "./dom.ts";
 import {afterEach, test} from "node:test";
 import assert from "node:assert/strict";
 import {onMisuse, signal} from "../src/core/signals.ts";
-import {type Child, Component, h} from "../src/ui/component.ts";
+import {type Adapter, connect, type Entity, Model, onLoadFailure, Query} from "../src/data.ts";
+import {type Child, Component, each, h} from "../src/ui/component.ts";
 import {
+    currentHash,
     currentPath,
     currentQuery,
     isAt,
@@ -210,6 +212,109 @@ test("an element that the address names is waited for until the view is there an
     await tick();
     assert.deepEqual(scrolled(), []);
     Object.assign(globalThis, {scrollTo: () => undefined});
+});
+
+test("a view that is not ready has its title and the focus, and only the element that the address names is waited for", async () => {
+    const scrolled = scrolling();
+    const isHere = signal(false);
+    const list = () => ({
+        title: "List", isReady: () => isHere.value,
+        content: h("div", h("h1", "the list"), () => isHere.value ? h("p", {id: "tax"}, "tax") : null),
+    });
+    show(router([route("/", () => view(null, "home")), route("/list", list)], pages));
+    await tick();
+    navigate("/list");
+    await tick();
+    assert.deepEqual([document.title, focused(), scrolled()], ["List · App", "the list", ["top"]]);
+    navigate("/");
+    await tick();
+    scrolled();
+    navigate("/list#tax");
+    await tick();
+    assert.deepEqual([document.title, scrolled()], ["List · App", ["top"]]);
+    same(document.activeElement, document.body);
+    isHere.value = true;
+    await tick();
+    assert.deepEqual([focused(), scrolled()], ["tax", ["tax"]]);
+
+    // When all is there and it is not among it, the focus goes where it goes otherwise
+    navigate("/");
+    isHere.value = false;
+    await tick();
+    navigate("/list#none");
+    await tick();
+    isHere.value = true;
+    await tick();
+    assert.deepEqual([focused(), scrolled()], ["the list", ["top", "top"]]);
+    Object.assign(globalThis, {scrollTo: () => undefined});
+});
+
+test("a view that is ready when its query is done goes to the element in the list, and to its heading if the fetch fails", async () => {
+    interface Tax extends Entity {
+        name: string | null;
+    }
+
+    const Tax = new Model<Tax>("Tax", "taxes", {name: "string"});
+    const answers: ((isFine: boolean) => void)[] = [];
+    connect({
+        absentFields: "empty",
+        list: () => new Promise((resolve, reject) => answers.push(isFine => isFine
+            ? resolve({rows: [{id: 7, name: "income"}], total: 1}) : reject(new Error("offline")))),
+    } as Partial<Adapter> as Adapter);
+    onLoadFailure(() => undefined);
+    const taxes = () => {
+        const content = h("div", h("h1", "taxes"));
+        const query = new Query(Tax, () => ({}), content);
+        content.add(each(() => query.rows.value, tax => h("p", {id: `tax-${tax.id}`}, () => tax.name)));
+        return {title: "Taxes", isReady: () => !query.loading.value, content};
+    };
+    for (const [path, isFine, expected] of [["/fine", true, "income"], ["/failing", false, "taxes"]] as const) {
+        const scrolled = scrolling();
+        show(router([route("/", () => view(null, "home")), route(path, taxes)], pages));
+        await tick();
+        navigate(`${path}#tax-7`);
+        await tick();
+        assert.deepEqual(scrolled(), ["top"]);
+        same(document.activeElement, document.body);
+        answers.shift()!(isFine);
+        await tick();
+        assert.deepEqual([focused(), scrolled()], [expected, isFine ? ["tax-7"] : []]);
+        mounted.pop()!.destroy();
+        navigate("/");
+    }
+    Object.assign(globalThis, {scrollTo: () => undefined});
+});
+
+test("a view follows what the address names, and may open what that is in before the page is scrolled to it", async () => {
+    const scrolled = scrolling();
+    const filter = signal("some");
+    show(router([route("/", () => view(null, "home")), route("/list", () => {
+        const content = h("div", () => filter.value === "all" ? h("p", {id: "köp", class: {"is-wanted": () => currentHash.value === "köp"}}, "buy") : null);
+        content.effect(() => {
+            if (currentHash.value) {
+                filter.value = "all";
+            }
+        });
+        return {title: "List", content};
+    })], pages));
+    navigate("/list");
+    await tick();
+    assert.deepEqual([currentHash.value, filter.value], ["", "some"]);
+    scrolled();
+    navigate("/list#köp");
+    await tick();
+    assert.deepEqual([currentHash.value, scrolled(), document.querySelector(".is-wanted")?.textContent], ["köp", ["top", "köp"], "buy"]);
+    navigate("/list?a=1", {replace: true});
+    assert.deepEqual([currentHash.value, document.querySelector(".is-wanted")], ["", null]);
+
+    // As the browser tells of a plain link to a part of the page, and of going back to one
+    let moved = (): void => undefined;
+    Object.assign(globalThis, {addEventListener: (_type: string, listener: () => void) => moved = listener});
+    startRouting();
+    history.pushState(null, "", "/list#k%C3%B6p");
+    moved();
+    assert.equal(currentHash.value, "köp");
+    Object.assign(globalThis, {addEventListener: () => undefined, scrollTo: () => undefined});
 });
 
 test("the first page is shown from the element that its address names, and the focus stays where it is", async () => {
