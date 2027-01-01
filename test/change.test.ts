@@ -316,3 +316,26 @@ test("what could not be saved with it is refused, and nothing is left behind", a
     await assert.rejects(Bill.create().saveChange(it => it.price = 2), /is new, and saveChange/);
     await assert.rejects(bill.lines[0]!.saveChange(it => it.text = "x", {throughOwner: other}), /does not own it/);
 });
+
+test("what somebody else saved meanwhile stays, in other fields, keys and lines, and so does what is not saved here", async () => {
+    const bill = billOf();
+    const row = rows.get(bill.id)!;
+    bill.note = "Ann's";
+    bill.extra = {a: 2, b: 1};
+    bill.lines[0]!.text = "Ann's";
+    row.price = 7;
+    row.extra = {a: 1, b: 5};
+    (row.lines as JsonObject[])[1]!.text = "Sam's";
+    await Bill.fetch(bill.id);
+    assert.deepEqual([bill.note, bill.price, bill.extra, bill.lines.map(line => line.text)],
+        ["Ann's", 7, {a: 2, b: 5}, ["Ann's", "Sam's"]], "his is shown, and hers is still there");
+    row.price = 8;
+    row.locked = true;
+    (row.lines as JsonObject[])[1]!.text = "Sam's again";
+    calls = [];
+    await bill.save();
+    assert.deepEqual(calls.map(call => JSON.parse(call) as unknown),
+        [{note: "Ann's", extra: {a: 2}, lines: [{id: bill.lines[0]!.id, text: "Ann's"}, bill.lines[1]!.id]}]);
+    assert.deepEqual([row.price, row.locked, row.note], [8, true, "Ann's"]);
+    assert.deepEqual([bill.price, bill.locked, bill.lines.map(line => line.text)], [8, true, ["Ann's", "Sam's again"]]);
+});

@@ -1,88 +1,137 @@
 # JuiS
 
-A small, typed toolkit for web applications that are driven by their data model: signals, components, a router, a
-data layer for any server, and one place where each model says how it is shown. No virtual DOM, no compiler, no runtime
+A small, typed toolkit for web applications in which people work with data: signals, components, a router, a data layer
+for any server, and one place where each model says how it is shown. No virtual DOM, no compiler of its own, no runtime
 dependencies.
 
-JuiS is written to make mistakes hard. What can be checked by the compiler is; what only shows while the program
-runs throws with a message that says what to write instead; and one kind of mistake, a view that shows a stale
-value, is also found by a static check without opening the view.
+```ts
+function billItem(bill: Bill): Component {
+    const markPaid = new Action(() => bill.saveChange(it => it.paid = true));
+    return h("li",
+        () => `${bill.number}: ${bill.contact?.loaded?.name ?? "…"} `,
+        h("button", {type: "button", hidden: () => bill.paid, onclick: () => markPaid.run()}, "Mark as paid"),
+        h("p", {role: "alert"}, () => markPaid.problem.value));
+}
+```
 
-> **Status: 2.0 beta.** What an application is mostly written with stays as it is from here: signals, components, models,
-> queries, saving, routes, presentation and texts. A few newer parts may still change before 2.0, and
-> [DESIGN-STATUS.md](DESIGN-STATUS.md#what-the-beta-promises) names them. The package is not on npm yet. This is a
-> rewrite that replaces `juis-commons`, `juis-router` and `juis-components`.
+That is a whole list item, and this is what it does:
 
-## When JuiS is a good choice
+- A click shows the bill as paid at once, here and everywhere else that bill is shown, and sends `{paid: true}`.
+- If the server refuses, the bill is unpaid again everywhere, and the item says why.
+- A second click while the first is on its way does nothing.
+- The customers of all the items are asked for together and not one by one, and each name appears when it is here.
+- Write `bill.number` without the function around it, where it would never be updated, and JuiS throws and says so.
 
-JuiS is for applications in which people work with data that a server keeps: administration, invoices and stock, planning,
-a back office, a game whose world is on the server. Three applications are written on it, with about 39 000 lines of
-TypeScript between them: one for invoices, tickets and stock, one strategy game, and one for listening to audiobooks
-together.
+## Where JuiS works well
 
-**What it is good at**
+**The same data in many places**, as in a back office, a booking system or a stock. Invoice 7 is in the list of unpaid
+ones, on the page of its customer and in an open form. In JuiS it is one object, so a change shows in all three. What a
+save changes besides, as the balance of the customer, is [declared once](#what-is-fetched-again-after-a-write) beside
+the model, and not in each place that saves.
 
-- **The same data in many places.** An invoice is one object, however many lists, pages and menus show it. Change it in
-  one and the others show that, with no cache keys to choose and no answer to throw away by hand.
-- **Long sessions.** A page that the user leaves is kept with its open forms, and a change touches only the texts and
-  attributes that read it.
-- **Forms and decisions.** An entity knows what is not saved, a save sends only what changed, saves of one entity take
-  turns, and a decision that the server refuses is taken back.
-- **Mistakes that show early.** Most do not compile. The rest throw with a message that says what to write instead, and
-  the [read check](#the-read-check) finds a stale value on pages that nobody has opened. That helps a coding agent as
-  much as a person.
-- **Little to carry.** It has no dependencies and no compiler of its own. Signals, components and the router are 8 kB
-  (minified and gzipped), and 23 kB with the data layer, presentation and texts.
+**Several people on the same records.** Ann marks an invoice as paid while Sam corrects its number. Only `{paid: true}`
+is sent for Ann, so Sam's number stays, even if Ann's page still showed the old one. What Ann has typed and not saved
+stays when new values come from the server. [Lists are the exception](#when-others-change-the-same-entity) to know of.
 
-**When to take something else**
+**Decisions that the server may refuse**: to approve, to move a card, to take a seat, to make a move in a game.
+`saveChange` shows the decision at once and takes back that alone if it is refused. Saves of one entity are sent one
+after another, so quick clicks end as the last one that the server took.
 
-- **The first page has to be there at once or be found by search engines**, as in a shop, a blog or a news site. JuiS
-  builds its pages in the browser only and cannot render on a server.
-- **You want ready-made parts.** There are no tables, dialogs or date pickers, and no libraries that bring them. The
-  markup and the stylesheet are yours.
-- **You need a track record or people who know it already.** It is a beta with one maintainer.
-- **The application has to work offline, or several people edit one document at the same time.** JuiS keeps no data in
-  the browser between visits, and does not merge edits.
-- **A list shows thousands of rows at once.** Each row gets its elements, seen or not. Ask for fewer, and for
-  [more](#data) when the user wants them.
-- **Several applications share a page**, or the code is not TypeScript: there is one adapter and one language for each
-  page, and much of what JuiS checks is in the types.
+**Pages that follow what happens elsewhere**, as a dashboard, a queue or a game. A push says
+[`Model.changed(["Order"])`](#when-the-server-says-that-something-changed). What is shown is fetched again, and only
+what reads a field with another value runs. Long lists are fine: 1,000 rows of four live cells were on the screen in
+under 50 ms and 10,000 in 0.3 s, and a change in one row touched one cell. (Chromium on a fast desktop computer. With
+the processor slowed down four times it took under 0.2 s and about 1 s.)
 
-### Compared with other frameworks
+**Applications that are open all day.** A page that the user leaves for another is kept. After looking something up, the
+half-written form is there as it was, with no code for that.
 
-As of January 2027:
+**Phones and poor connections.** Signals, components and the router are 8 kB, and 23 kB with data, presentation and
+texts (minified and gzipped). All data comes through [one adapter](#the-server-is-reached-through-an-adapter) that you
+write, so that is the place to keep answers for when there is no connection. A service worker for the files, and a queue
+for what is changed offline, are yours to add.
 
-|                                | JuiS                            | React                            | Vue                               | Angular                             | Svelte                   | Solid                 |
-|--------------------------------|---------------------------------|----------------------------------|-----------------------------------|-------------------------------------|--------------------------|-----------------------|
-| **What a change runs**         | The function that read it       | The component and those in it, unless memoized | The component that read it | The template that read it | The place that read it   | The place that read it |
-| **Written as**                 | TypeScript                      | JSX                              | Templates or JSX                  | Templates                           | Its own file format      | JSX                   |
-| **Data of the server**         | Models, one object per entity   | A library, as TanStack Query     | A library                         | `httpResource`, one answer per request | A library, or SvelteKit | Async values, or a library |
-| **A view that is left**        | Kept                            | Removed, or kept in `<Activity>` | Removed, or kept in `<KeepAlive>` | Removed, or kept by a strategy of the router | Removed         | Removed               |
-| **Rendering on the server**    | No                              | Yes                              | Yes                               | Yes                                 | Yes                      | Yes                   |
-| **Libraries and people**       | Hardly any                      | The most                         | Many                              | Many                                | Many                     | Fewer                 |
+**The server that you have.** The adapter fits JuiS to your API, and [OData](#a-server-that-speaks-odata) is ready made.
+What has to be there is an id for each thing that the server sends. Signals and components also work without the data
+layer.
 
-- **Solid** is the closest. It is built on signals too, and [Solid 2.0](https://github.com/solidjs/solid/blob/main/documentation/solid-2.0/MIGRATION.md)
-  warns in development about a value that a component reads where nothing follows it. JuiS throws for that, and finds it
-  without opening the page. Solid has JSX, rendering on the server and far more users. JuiS has models, forms over them
-  and pages that are kept.
-- **React** is the safe choice where many people will work on it or much is to come from libraries. A component
-  function there runs again and again, and the rules of hooks come from that. In JuiS it runs once, so there is
-  nothing to memoize and there are no lists of dependencies.
-- **Vue** and **Svelte** are pleasant for pages that are written as markup, and have a path to rendering on the server.
-  Svelte [warns](https://svelte.dev/docs/svelte/compiler-warnings#state_referenced_locally) about some of the reads that
-  JuiS refuses.
-- **Angular** also brings the router, the forms and the requests along, and is made for large teams. It is much larger,
-  and what it fetches is the answer to a request and not an entity.
-- **TanStack Query**, in any of these, keeps each answer under a key. An invoice in two answers is two objects, as it has
-  [no normalized cache](https://tanstack.com/query/latest/docs/framework/react/comparison), and after a write you say which
-  keys are out of date. It fetches again by itself when a view or the window comes back. JuiS keeps one object, fetches
-  again what was [declared](#what-is-fetched-again-after-a-write) to depend on the write, and does so on coming back where
-  [it is asked to](#the-life-of-a-routed-view).
+## Made for coding agents
+
+An agent works from text: type errors, test results, messages. It seldom looks at a page, and even less at what the page
+shows after something has changed. So a heading that is never updated, or an effect that goes on after its page was left,
+can pass the type check and the tests and look finished. JuiS makes such mistakes errors, as early as it can, and the
+message says what to write instead:
+
+| The mistake                                                            | Found by                    |
+|------------------------------------------------------------------------|-----------------------------|
+| A misspelled field, also in a path as `"contact.name"`; a filter with a value of the wrong type; a field set that only the server sets; a model that does not agree with its type | The compiler |
+| A value that is shown but not followed; an effect that would outlive its page | The [read check](#the-read-check), for every page without opening one, and an error when the page is built |
+| A page without a title, two routers for one view, a model that is shown but never presented, a phrase that one language lacks | An error when it is shown |
+| A row without an id, an operation that the adapter lacks               | An error that names the model and what to add |
+
+This is what `h("h1", bill.number)` gives in a page:
+
+```
+Bill.number, a value that can change, was read while a view was built, […] where nothing runs again when it changes:
+the view would go on showing what the value was. Read it where it is shown, in a function child, an effect or a computed
+value, as in h("span", () => entity.name). Where the value as it is now is what is meant, say so: once(() => entity.name).
+```
+
+An agent can act on that without asking anyone, and run the check again to know that it is done. It also gets a
+[skill](#for-coding-agents) with the rules, recipes and what to do for each error. For people it is the same: the mistake
+is found where it was made, and not by a user. In production you can have these errors [logged](#misuse) instead, so that
+the page still works.
+
+Some things nothing checks. If a balance is worked out from payments and its model does not say so, the page shows the
+old balance after a payment.
+
+## When something else fits better
+
+- **The text of a page has to be in the HTML**, as in a shop, a blog or a news site: to be read before any script has run
+  and by crawlers that run none. JuiS builds its pages in the browser. That is fine for the public pages of an
+  application, as [Google runs the scripts](https://developers.google.com/search/docs/crawling-indexing/javascript/javascript-seo-basics)
+  of a page. For link previews, have the build write an HTML file for each such page with its title, description and
+  preview tags.
+- **Several people write in the same text at the same time.** The last save of a field wins. Writing together takes a
+  library that merges each keystroke.
+- **You want ready-made components.** JuiS has no tables, dialogs or date pickers. Any stylesheet works with it, and so
+  does a library that takes a DOM element (`component.el`), but components for React or Vue do not.
+- **There is little data to work with**, as in a drawing program or a page that is mostly read. Models, saving and lists
+  are most of what sets JuiS apart. What is left is signals and components, which others do well too.
+
+## Compared with other frameworks
+
+React, Vue, Svelte, Solid and Angular show values, and leave it to you or to a library what the data of the server is.
+JuiS does both, and that is the main difference. This is what it means in an application (as of January 2027, with a
+library such as [TanStack Query](https://tanstack.com/query/latest/docs/framework/react/comparison) for the requests):
+
+| What happens                                     | A framework with a library for requests                        | JuiS                                             |
+|--------------------------------------------------|----------------------------------------------------------------|--------------------------------------------------|
+| An invoice in two lists and a form is changed    | Each answer has its own copy. You say which keys are out of date | One object, which all three show               |
+| A payment changes the balance of a customer      | Usually each place that pays names what to fetch again         | Said once: `{basedOn: [Payment]}`                |
+| A form is saved                                  | You work out what has changed, or send all of it               | What has changed is sent                         |
+| A click shows at once, and is refused            | You [keep the old value and put it back](https://tanstack.com/query/latest/docs/framework/react/guides/optimistic-updates) | `saveChange(…)` does it |
+| The user goes to another page and comes back     | The page is made anew, unless you have it kept                 | The page is as it was left                       |
+| A value is shown where nothing follows it        | In React, a value that is missing in a list of dependencies stays old, unless a lint rule finds it. [Solid 2.0](https://github.com/solidjs/solid/blob/main/documentation/solid-2.0/MIGRATION.md) and [Svelte](https://svelte.dev/docs/svelte/compiler-warnings#state_referenced_locally) warn about some such reads | An error, also without opening the page |
+| The server is asked again                        | By itself, also when the window gets the focus                 | After a write, when told to, and on return where you ask for it |
+
+Each of the others is the better choice for something:
+
+- **React** has the most libraries, ready-made components and people who know it. A component function there runs
+  again at each change, which the rules of hooks come from. In JuiS it runs once, so there is nothing to memoize and no
+  list of dependencies.
+- **Vue** and **Svelte** let you write a page as markup. Like React, they have frameworks that render on the server.
+- **Solid** is the closest in how it updates a page: a component runs once, and only what reads a value runs again. It has
+  JSX and renders on the server, and leaves the data to you.
+- **Angular** brings a router, forms and requests along too, with conventions for large teams. What it fetches is the
+  answer to a request, and not an entity that the rest of the application shares.
+- **Apollo Client** also keeps each entity once, for a server that speaks GraphQL.
 
 ## Install
 
-Until it is on npm, install the built package of a [release](https://github.com/catatafishen/juis/releases) by
-its address:
+JuiS 2 is a beta: [what stays and what may still change](DESIGN-STATUS.md#what-the-beta-promises). It replaces
+`juis-commons`, `juis-router` and `juis-components`. Until it is on npm, install the built package of a
+[release](https://github.com/catatafishen/juis/releases) by its address:
 
 ```sh
 npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-beta.0/juis-2.0.0-beta.0.tgz
@@ -336,6 +385,18 @@ const pay = new Action(async (bill: Bill) => {
 h("button", {type: "button", disabled: () => pay.busy.value, onclick: () => pay.run(bill)}, "Mark as paid")
 ```
 
+### When others change the same entity
+
+- **What they saved in other fields stays.** A save sends the fields that were changed here and no others, and the answer
+  brings what the others have saved. Of a `{json: "merged"}` field the same holds for each of its keys.
+- **What is not saved here stays too.** New values from the server show at once, except in the fields that are changed
+  here and not saved.
+- **In the same field the last save wins**, and nobody is told.
+- **A list is sent as a whole.** When a line of a bill is changed, the save names every line that the bill has here, and
+  the server removes the others. So a line that somebody else added meanwhile is lost, while what they changed in a line
+  stays. The same goes for a list of references. Where several people add at the same time, let each line be saved by
+  itself: `bill: {to: "Bill"}` in the line, and no owned list in the bill.
+
 ### Everything the server sends is a model
 
 A model is not a database table. It is anything the server sends that can be told apart by an id, stored or worked out
@@ -580,6 +641,9 @@ commands beside it. It is an example and cannot be imported.
   no id when it is new. One that is not listed is gone.
 - **What fails is thrown** as an `Error` with a message that can be shown. Trying again is up to the adapter, and what
   writes must not be sent twice.
+- **To work offline**, `list` and `get` keep each answer in the browser, and give the last one for the same request when the
+  server does not answer. An error that the server did answer with, as that the entity is gone, is thrown as always, and
+  what was kept for it is dropped. Keep the answers for each user, so that the next one on the device does not see them.
 
 - **What has no value fits no comparison** but the one with null, not even `!=`.
 

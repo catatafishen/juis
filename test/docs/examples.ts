@@ -229,6 +229,14 @@ export function contactForm(contact: Contact): Component {
         h("p.help.is-danger", () => save.problem.value));
 }
 
+export function billItem(bill: Bill): Component {
+    const markPaid = new Action(() => bill.saveChange(it => it.paid = true));
+    return h("li",
+        () => `${bill.number}: ${bill.contact?.loaded?.name ?? "…"} `,
+        h("button", {type: "button", hidden: () => bill.paid, onclick: () => markPaid.run()}, "Mark as paid"),
+        h("p", {role: "alert"}, () => markPaid.problem.value));
+}
+
 startRouting();
 const pages = router([
     route("/", () => ({title: null, content: h("h1", "Home")})),
