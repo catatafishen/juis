@@ -58,14 +58,17 @@ export function startRouting(base = ""): void {
 
 /**
  * Shows another address, as a link does. With `replace` it takes the place of the present one in the history, which
- * is for an address that leads on to another and for one that follows what the user does on the page: it does not
- * count as going to another page, so the focus and what is scrolled to stay where they are.
+ * is for an address that leads on to another and for one that follows what the user does on the page. The focus stays
+ * where it is then, and so does what is scrolled to while the path is the same, as when a search follows what is typed.
+ * Another path is another page, which is shown from its top.
  */
 export function navigate(path: string, options: { replace?: boolean } = {}): void {
     history[options.replace ? "replaceState" : "pushState"](null, "", basePath + path);
     // From the address bar, as when the user comes back to it: one address has one form, however a link writes it
-    show(withoutBase(location.pathname), location.search, !options.replace);
-    if (!options.replace) {
+    const shown = withoutBase(location.pathname);
+    const isSamePage = shown === currentPath.peek();
+    show(shown, location.search, !options.replace);
+    if (!options.replace || !isSamePage) {
         scrollTo(0, 0);
     }
 }

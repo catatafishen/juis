@@ -111,13 +111,35 @@ test("an address is the same one however it is written, and one with a stray per
     assert.equal(text(shown), "customer 100%");
 });
 
-test("the page is scrolled to its top for another address, and not for one that is replaced", () => {
+test("the page is scrolled to its top for another address, and not for one that is replaced on the same page", () => {
     let scrolls = 0;
     Object.assign(globalThis, {scrollTo: () => scrolls++});
     navigate("/q");
     assert.equal(scrolls, 1);
     navigate("/q?text=a", {replace: true});
+    navigate("/q#end", {replace: true});
     assert.equal(scrolls, 1);
+    navigate("/q?text=b");
+    assert.equal(scrolls, 2);
+    navigate("/köp/a b", {replace: true});
+    assert.equal(scrolls, 3);
+    // The same path, though the address bar has it escaped
+    navigate("/köp/a b?text=a", {replace: true});
+    assert.equal(scrolls, 3);
+    Object.assign(globalThis, {scrollTo: () => undefined});
+});
+
+test("a page that is replaced by another one is shown from its top, once the other one is there", () => {
+    const shownAt: (string | null)[] = [];
+    const shown = show(router([
+        route("/", () => view(null, "books")),
+        route("/books/:id", ({params}) => view(null, `book ${params.id}`)),
+    ], pages));
+    navigate("/books/7");
+    Object.assign(globalThis, {scrollTo: () => shownAt.push(text(shown))});
+    // As after deleting the book
+    navigate("/", {replace: true});
+    assert.deepEqual(shownAt, ["books"]);
     Object.assign(globalThis, {scrollTo: () => undefined});
 });
 

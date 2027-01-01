@@ -18,7 +18,7 @@ Until it is on npm, install the built package of a [release](https://github.com/
 its address:
 
 ```sh
-npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.19/juis-2.0.0-alpha.19.tgz
+npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.20/juis-2.0.0-alpha.20.tgz
 ```
 
 npm 12 fetches from an address outside the registry only where a project asks for it: put `allow-remote=root` in
@@ -627,8 +627,11 @@ export default function customer(context: RouteContext<"/customers/:id/*">): Rou
   starts anew with a new document: the keyboard goes on from there, and a screen reader says where it is. Of nested
   views it is the innermost that was not shown before. It waits for a module and for a title that is not known yet.
   It stays where it is on the first page, when only the query changes, after `navigate(path, {replace: true})`, and
-  when the view or the user has moved it. The page is scrolled to its top likewise, and not with `replace`. The heading is focused by the program, so a stylesheet may leave out its
+  when the view or the user has moved it. The heading is focused by the program, so a stylesheet may leave out its
   outline (`h1:focus { outline: none }`).
+- **The page is scrolled to its top** by `navigate` and by a link. With `replace` that is only for another path, as when
+  what was shown has been deleted: where only the query changes, as with a search that follows what is typed, the page
+  stays where it is.
 - **One router for each view.** Two at once are an error: it could not be known which of them names the page. What is
   beside the router follows the address in a function: `context.rest()` in a view, and `isAt(pattern)` anywhere.
 - **What is outside follows the address, never the view.** A menu that depends on a parameter asks the router with

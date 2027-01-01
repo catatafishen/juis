@@ -352,6 +352,31 @@ test("the value of an input is set after what it has to fit, in whatever order t
     assert.deepEqual(order, ["type", "max", "value"]);
 });
 
+test("an attribute is written when it is another one, and when something else has changed it", () => {
+    const seconds = signal(0);
+    const isHidden = signal(true);
+    const view = mounted(h("p", {
+        "aria-label": () => `Chapter ${Math.floor(seconds.value / 60)}`,
+        "data-live": () => seconds.value >= 0,
+        hidden: () => seconds.value >= 0 && isHidden.value,
+    }));
+    const written: string[] = [];
+    const {setAttribute} = view.el;
+    view.el.setAttribute = function (name: string, value: string) {
+        written.push(`${name}=${value}`);
+        setAttribute.call(this, name, value);
+    };
+    seconds.value = 30;
+    assert.deepEqual(written, []);
+    // As by code that is not of JuiS
+    view.el.removeAttribute("hidden");
+    seconds.value = 60;
+    assert.deepEqual(written, ["aria-label=Chapter 1", "hidden="]);
+    isHidden.value = false;
+    assert.equal(view.el.hasAttribute("hidden"), false);
+    view.destroy();
+});
+
 test("a list or a keyed part can be shown again after something else was in its place", () => {
     const names = signal(["a"]);
     const list = each(() => names.value, name => h("li", name));

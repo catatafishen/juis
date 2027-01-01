@@ -77,7 +77,12 @@ function setAttribute(element: HTMLElement, name: string, value: Attribute): voi
     } else if (value === null || value === undefined || value === false) {
         element.removeAttribute(name);
     } else {
-        element.setAttribute(name, value === true ? "" : String(value));
+        const text = value === true ? "" : String(value);
+        // Written again, it would be a change of the page to the browser, and an iframe would load its `src` again. It is
+        // compared with what the element has now, as code that is not of JuiS may have changed it.
+        if (element.getAttribute(name) !== text) {
+            element.setAttribute(name, text);
+        }
     }
 }
 
