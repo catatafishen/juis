@@ -1049,7 +1049,7 @@ export class EntityObject implements Entity {
             if (answered !== this || !row) {
                 await this.$model.$refresh(this.id).catch((error: unknown) => loadFailed(error, `${this.$model.name} ${this.id}`));
             }
-            await this.$written([this.$model]);
+            await this.$written([this.$model, ...gives ? [gives] : []]);
             return answered;
         });
     }
@@ -1063,7 +1063,7 @@ export class EntityObject implements Entity {
     async $written(lists: readonly Model[], owned: readonly Model[] = []): Promise<void> {
         const {$model} = this;
         const written = new Set([$model, ...lists, ...owned]);
-        const affectedLists = ($model.affectsListsOf ?? []) as readonly Model[];
+        const affectedLists = $model.affectsListsOf as readonly Model[];
         const others = new Set([...lists, ...affectedLists,
             ...[...written, ...affectedLists].flatMap(model => basedOnAny([model]))]);
         let affected: readonly (Ref<AnyEntity> | null | undefined)[] = [];
@@ -1888,6 +1888,14 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
      * others then. Nothing for what the server stores.
      */
     readonly basedOn: BasedOn;
+    /**
+     * The models that the server adds rows to, removes rows from or changes rows of when one of this model is saved
+     * or deleted or has an {@link action} done to it, as what stocks have when stock is moved. Lists of them are fetched
+     * again afterwards. It is for what {@link basedOn} of the other model cannot say: two models that change each other, a
+     * model that is itself based on more than the other one is, and this model itself, whose lists are not fetched again
+     * when an entity that exists is saved, as they have to be where a field decides which rows they have.
+     */
+    affectsListsOf: readonly { readonly revision: Signal<number> }[] = [];
     readonly #entities = new Map<EntityId, EntityObject>();
     readonly #paths = new Map<string, Field>();
     /** By kind and name: the kind of a value inside JSON is what the one who asks for the field says it is. */
@@ -1956,6 +1964,12 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
     }
 
     /**
+     * The entities that the server changes when one of this model is saved or deleted or has an {@link action} done to
+     * it, as a bill when it is paid. They are fetched again before that is done.
+     */
+    affects?(entity: T): readonly (Ref<AnyEntity> | null | undefined)[];
+
+    /**
      * Something that the server does to one entity and that is no change of its fields, as sending a bill or moving
      * something up in a queue. It is declared once, next to the model, and called with the entity:
      *
@@ -1964,8 +1978,8 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
      *
      * The adapter is given the name. The answer is the entity as it is afterwards, or with `gives` one of another kind
      * or another one of the same, as the credit note of a bill. It takes its turn with the saves of the entity and does
-     * not save what is changed in it, and the lists of the model are fetched again. What only sets what the user chose
-     * is a save, and what makes something is `create(…).save()`.
+     * not save what is changed in it, and the lists of the model are fetched again, as are those of the model that it
+     * `gives`. What only sets what the user chose is a save, and what makes something is `create(…).save()`.
      */
     action<Values extends object | void = void>(name: string): EntityAction<T, Values, T>;
     action<Result extends AnyEntity, Values extends object | void = void>(name: string, options: { gives: ReadOnlyModel<Result> }):
@@ -2361,14 +2375,6 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
  */
 export class Model<T extends Entity<EntityId> = Entity> extends ReadOnlyModel<T> {
     /**
-     * The models that the server adds rows to, removes rows from or changes rows of when one of this model is saved
-     * or deleted, as what stocks have when stock is moved. Lists of them are fetched again afterwards. It is for what
-     * {@link basedOn} of the other model cannot say: two models that change each other, and this model itself, whose lists
-     * are not fetched again when an entity that exists is saved, as they have to be where a field decides which rows they have.
-     */
-    affectsListsOf: readonly { readonly revision: Signal<number> }[] = [];
-
-    /**
      * The fields are those of the entity: one that is missing, unknown or of another kind than its type is a compile error.
      * Most of what is written is only what is stored, and so based on nothing. {@link basedOn} is for one that has
      * something in it too that the server works out, as an account that has settings and a balance.
@@ -2388,12 +2394,6 @@ export class Model<T extends Entity<EntityId> = Entity> extends ReadOnlyModel<T>
      * the hook has waited for something it is not noticed, as the user may have changed the field meanwhile.
      */
     beforeSave?(entity: T, saving: Saving<T>): void | Promise<void>;
-
-    /**
-     * The entities that the server changes when one of this model is saved or deleted, as a bill when it is paid.
-     * They are fetched again before the save or the delete is done.
-     */
-    affects?(entity: T): readonly (Ref<AnyEntity> | null | undefined)[];
 
     /**
      * A new entity that the server does not know yet. Its relations to many are empty lists, as their type has no

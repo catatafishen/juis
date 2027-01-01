@@ -57,8 +57,10 @@ Documented as they are when the documentation is written.
 - **What changed on the server**: `Model.changed(names)` is the one way to say it, by a push, a poll or a request of the
   application's own. A name that no model has is no error, as servers have more than a frontend shows. It is not for after a
   write through a model: what that changes is declared, with `basedOn`, or with `affectsListsOf` for the lists of the
-  model itself and for two models that change each other. The first application had it in 13 places that write, and one
-  that was forgotten, while every `basedOn` was empty: the example in the skill was the one with `[]`.
+  model itself, for two models that change each other and for what would follow a model that is based on much. That and
+  `affects` are on `ReadOnlyModel`, as an action on what is only read is a write too. The first application had it in 13
+  places that write, and one that was forgotten, while every `basedOn` was empty: the example in the skill was the one
+  with `[]`.
 - **Presentation**: `present(Model, …)` is the one place where a model says how it is shown.
 - **Texts**: `lexicon(...)` with typed phrase keys. Only a phrase that every language has is a key, which the types
   see to. A language that is missing gives the same language of another country, then English.

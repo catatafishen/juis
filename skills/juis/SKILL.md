@@ -98,9 +98,11 @@ sources under `node_modules/juis/src` are documented and are the reference.
     would fetch it twice. When something that is shown is out of date after a create, a save, a delete or an action, a
     dependency is not declared. Declare it once, beside the models, and not in each place that writes:
     - **`basedOn`**, on the model that is out of date, names what it is worked out from. This is the first choice.
-    - **`affectsListsOf`**, on the model that is written, is for the two that `basedOn` cannot say. One is the lists of
+    - **`affectsListsOf`**, on the model that is written, is for the three that `basedOn` cannot say. One is the lists of
       the model itself: saving an entity that exists does not fetch them again, so where a field decides which rows a list
-      has, write `Bill.affectsListsOf = [Bill]`. The other is two models that each change the other.
+      has, write `Bill.affectsListsOf = [Bill]`. Another is two models that each change the other. The third is a model
+      that is itself based on much, as on `"anything"`: what is based on it would be fetched as often as it is. A
+      `ReadOnlyModel` has it too, for its actions: `Membership.affectsListsOf = [World]`, where leaving changes the world.
 
     `Model.changed([…])` is for what no model has written: a push, a poll, a request of the application's own, and
     `afterWrite` of the adapter. Name what has changed on the server, and not what is worked out from it: `basedOn` finds that.

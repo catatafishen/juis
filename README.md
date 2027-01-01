@@ -18,7 +18,7 @@ Until it is on npm, install the built package of a [release](https://github.com/
 its address:
 
 ```sh
-npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.21/juis-2.0.0-alpha.21.tgz
+npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.22/juis-2.0.0-alpha.22.tgz
 ```
 
 npm 12 fetches from an address outside the registry only where a project asks for it: put `allow-remote=root` in
@@ -335,14 +335,19 @@ besides the entity is declared once, beside the models, and not in each place th
 | `Payment.affectsListsOf = [Bill]`   | is written           | Bills may be others when a payment is written: fetch them again  |
 | `Payment.affects = it => [it.bill]` | is written           | This one bill is another: fetch it before the write is done      |
 
+What is done to an entity with an action is a write too, so a `ReadOnlyModel` that has actions takes the last two as well.
+
 - **Use `basedOn` where you can.** It is beside what would be out of date, and it covers more: what is based on a model
   that is itself based on others, what is written as a part of its owner, and what `Model.changed` names.
-- **Use `affectsListsOf` for what `basedOn` cannot say.** There are two such cases:
+- **Use `affectsListsOf` for what `basedOn` cannot say.** There are three such cases:
   - *The lists of the model itself.* They are fetched again after a create, a delete and an action, and not when an
     entity that exists is saved: its new values are shown already, and a list would be asked for at each save of a form.
     Where a field decides which rows a list has, or their order, that is wrong, and `Bill.affectsListsOf = [Bill]` says
     so. A bill that is paid then leaves the list of those that are not.
   - *Two models that each change the other.* `basedOn` takes models that exist, so the first cannot name the second.
+  - *A model that is itself based on much.* `basedOn` follows it each time that it may be another. Where a membership is
+    based on `"anything"`, a world based on memberships would be fetched again after every write there is.
+    `Membership.affectsListsOf = [World]` has it fetched only when something is done to a membership, as leaving.
 - **Use `affects`** when the code after the write reads the other entity, as `await payment.save()` followed by a look at
   what is left to pay on the bill.
 
@@ -422,7 +427,7 @@ await job.delete();
 - **`setOnCreate(…)`** is a field that is given to `create` and stays as it is.
 - **An action** is declared once beside its model, with the values that it takes. Its answer is the entity as it is
   afterwards, or with `{gives: CreditNote}` something else that it made. It takes its turn with the saves of the entity,
-  leaves what is not saved alone, and has the lists fetched again. An entity among its values is sent as its id.
+  leaves what is not saved alone, and has the lists fetched again, also those of what it gives. An entity among its values is sent as its id.
 - **The server** has the same limits, as nobody has to use this frontend: it refuses a field that is not the user's to
   set and an entity that is not theirs. Best is one annotation there that the endpoint reads and that the declarations
   here are generated from.

@@ -178,6 +178,70 @@ test("a followed entity that the page has is there at once, and one that the ser
     assert.deepEqual(failures, ["Weather 3"]);
 });
 
+test("an action on what is only read has fetched again what it changes besides, and nothing else does", async () => {
+    interface Member extends ReadOnlyEntity {
+        readonly name: string;
+        readonly world: Ref<World> | null;
+    }
+    interface World extends ReadOnlyEntity {
+        readonly players: number;
+    }
+    const World = new ReadOnlyModel<World>("World", "worlds", {players: "number"}, {basedOn: []});
+    const Member = new ReadOnlyModel<Member>("Member", "members", {name: "string", world: {to: "World"}}, {basedOn: "anything"});
+    // Based on members, it would follow all that they are based on
+    const Crowd = new ReadOnlyModel<World>("Crowd", "crowds", {players: "number"}, {basedOn: [Member]});
+    const leave = Member.action("leave");
+    const fetchedAgain = async (write: () => unknown) => {
+        const before = [World, Member, Crowd].map(model => model.revision.peek());
+        await write();
+        return [World, Member, Crowd].filter((model, index) => model.revision.peek() !== before[index]).map(model => model.name);
+    };
+    const resources: Record<string, Json> = {
+        "members/1": {id: 1, name: "a", world: 8}, "members/1/leave": {id: 1, name: "a", world: 8},
+        "worlds/8": {id: 8, players: 4}, "bills/71": {id: 71, total: 1},
+    };
+    const asked = serving(resources);
+    const member = Member.ingest({id: 1, name: "a", world: 8});
+    const world = World.ingest({id: 8, players: 5});
+    assert.deepEqual(await fetchedAgain(() => leave(member)), ["Member", "Crowd"]);
+    Member.affectsListsOf = [World];
+    assert.deepEqual(await fetchedAgain(() => leave(member)), ["World", "Member", "Crowd"]);
+    const bill = Bill.ingest({id: 71, total: 0});
+    bill.total = 1;
+    assert.deepEqual(await fetchedAgain(() => bill.save()), ["Member", "Crowd"]);
+    // One that is known is here when the action is done
+    assert.equal(world.players, 5);
+    Member.affects = it => [it.world];
+    asked.length = 0;
+    await leave(member);
+    assert.equal(world.players, 4);
+    assert.deepEqual(asked, ["POST members/1/leave", "GET worlds/8"]);
+});
+
+test("the lists of what an action gives are fetched again too, and what is based on that", async () => {
+    interface Note extends ReadOnlyEntity {
+        readonly sum: number;
+    }
+    const Note = new ReadOnlyModel<Note>("Note", "notes", {sum: "number"}, {basedOn: []});
+    const NoteReport = new ReadOnlyModel<Note>("NoteReport", "note-reports", {sum: "number"}, {basedOn: [Note]});
+    const credit = Bill.action<Note>("credit", {gives: Note});
+    const counts = () => [Bill, Note, NoteReport].map(model => model.revision.peek());
+    const notes: Json[] = [];
+    const asked = serving({"bills/72/credit": {id: 9, sum: -5}, "bills/72": {id: 72, total: 5}, notes});
+    const shown = new Query(Note, () => ({}), owner);
+    await settled();
+    assert.equal(shown.rows.value.length, 0);
+    const before = counts();
+    asked.length = 0;
+    notes.push({id: 9, sum: -5});
+    const note = await credit(Bill.ingest({id: 72, total: 5}));
+    await settled();
+    // Each is fetched once
+    assert.deepEqual(counts().map((count, index) => count - before[index]!), [1, 1, 1]);
+    assert.ok(shown.rows.value[0] === note);
+    assert.deepEqual(asked, ["POST bills/72/credit", "GET bills/72", "GET notes"]);
+});
+
 test("a followed entity that is deleted here is gone without being asked for again", async () => {
     const asked = serving({"bills/5": {id: 5, total: 1}});
     const bill = Bill.follow(() => 5, owner);
