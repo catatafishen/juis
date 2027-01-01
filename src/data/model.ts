@@ -828,6 +828,8 @@ export class EntityObject implements Entity {
     $isTemporary = false;
     /** Set once the server has deleted it here, after which there is nothing left to save. */
     $isDeleted = false;
+    /** Whether the server had it no longer after an action, as a group that the user has left. It may send it again. */
+    $isGone = false;
     /** How many saves the server had answered when it answered the last one of this entity. See {@link takingIn}. */
     $savedAt = 0;
     /** Counts every change, for what is about the entity as a whole: whether it is loaded, dirty or has a file. */
@@ -1047,7 +1049,17 @@ export class EntityObject implements Entity {
                 answered.$model.$applySaved(answered, row);
             }
             if (answered !== this || !row) {
-                await this.$model.$refresh(this.id).catch((error: unknown) => loadFailed(error, `${this.$model.name} ${this.id}`));
+                const isThere = await this.$model.$refresh(this.id).catch((error: unknown) => {
+                    loadFailed(error, `${this.$model.name} ${this.id}`);
+                    return true;
+                });
+                if (!isThere) {
+                    // Before the lists are fetched again, so that what shows it has gone from the page by then and asks
+                    // for nothing that the server refuses now
+                    this.$isGone = true;
+                    this.$savedAt = ++savesAnswered;
+                    this.$changed([]);
+                }
             }
             await this.$written([this.$model, ...gives ? [gives] : []]);
             return answered;
@@ -1433,6 +1445,10 @@ export class EntityObject implements Entity {
     $apply(json: JsonObject): void {
         if (answerAskedAt !== undefined && this.$savedAt > answerAskedAt) {
             return;
+        }
+        if (this.$isGone) {
+            this.$isGone = false;
+            this.$changed([]);
         }
         const changed: string[] = [];
         for (const field of this.$model.fieldList) {
@@ -2131,9 +2147,9 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
         return entity;
     }
 
-    /** Fetches the entity, which may be gone. */
-    async $refresh(id: EntityId): Promise<void> {
-        await this.#get([id as IdOf<T>]);
+    /** Fetches the entity, which may be gone. Whether the server has it. */
+    async $refresh(id: EntityId): Promise<boolean> {
+        return (await this.#get([id as IdOf<T>])).length > 0;
     }
 
     async #get(ids: readonly IdOf<T>[]): Promise<T[]> {

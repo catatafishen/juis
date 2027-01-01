@@ -18,14 +18,14 @@ test("the reads that nothing follows are found where they stand, and the followe
     assert.deepEqual(findings.filter(({chain, builds}) => !builds.includes(chain[0]!)), []);
     const views = readFileSync(path.join(fixture, "views.ts"), "utf8").split("\n");
     const greeting = `views.ts:${views.findIndex(line => line.startsWith("const greeting")) + 1}`;
-    const twice = views.flatMap((line, index) => line.includes("titled(greeting())") ? `views.ts:${index + 1}` : []);
+    const twice = views.flatMap((line, index) => line.includes("titled(greeting())") ? `views.ts:${index + 1}` : []).sort();
     assert.deepEqual(findings.filter(({at}) => at === greeting).map(({builds}) => builds), [twice]);
 });
 
 test("a project that does not say which its files are has those beside its tsconfig.json", () => {
     const bare = mkdtempSync(path.join(import.meta.dirname, "reads-bare-"));
     try {
-        for (const name of ["views.ts", "pages.ts"]) {
+        for (const name of readdirSync(fixture).filter(file => file.endsWith(".ts"))) {
             cpSync(path.join(fixture, name), path.join(bare, name));
         }
         const {compilerOptions, extends: base} = JSON.parse(readFileSync(path.join(fixture, "tsconfig.json"), "utf8")) as Record<string, unknown>;

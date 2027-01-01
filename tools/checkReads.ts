@@ -39,6 +39,7 @@ import {
     isConditionalExpression,
     isConstructorDeclaration,
     isElementAccessExpression,
+    isExportAssignment,
     isExpressionWithTypeArguments,
     isFunctionDeclaration,
     isFunctionExpression,
@@ -553,7 +554,11 @@ class ReadCheck {
         if (body.expression.kind === SyntaxKind.ImportKeyword) {
             const exported = given && isStringLiteral(given)
                 ? this.#checker.getSymbolAtLocation(given)?.getExports().get("default" as never) : undefined;
-            return (exported?.declarations ?? []).flatMap(handle => this.#resolved(handle) ?? []);
+            const made = exported && exported.flags & SymbolFlags.Alias ? this.#checker.getAliasedSymbol(exported) : exported;
+            // `export default () => …` is declared by the export itself, which holds the function
+            return (made?.declarations ?? []).flatMap(handle => this.#resolved(handle) ?? [])
+                .map(declaration => isExportAssignment(declaration) ? declaration.expression
+                    : isVariableDeclaration(declaration) && declaration.initializer ? declaration.initializer : declaration);
         }
         const callee = unwrap(body.expression);
         const named = given && unwrap(given);
@@ -668,6 +673,10 @@ class ReadCheck {
     }
 
     #access(node: PropertyAccessExpression, flow: Flow): void {
+        if (flow.stopped) {
+            // What it is a property of was awaited
+            return;
+        }
         for (const declaration of this.#declarationsOf(node)) {
             if (isGetAccessorDeclaration(declaration) && declaration.body && this.#inProject(declaration)) {
                 flow.calls(declaration, node);
@@ -684,6 +693,9 @@ class ReadCheck {
         } else if (!isIdentifier(callee)) {
             this.#walk(callee, flow);
         }
+        if (flow.stopped) {
+            return;
+        }
         const declaration = this.#calleeOf(node);
         const special = declaration && this.#special(declaration);
         if (special === "once") {
@@ -697,6 +709,10 @@ class ReadCheck {
         const target = ours && (isClass(declaration) || (isMade(declaration) && declaration.body)) ? declaration : undefined;
         const handing = this.#handingOf(node, callee, special, target, ours);
         (node.arguments ?? []).forEach((argument, index) => this.#hand(unwrap(argument), handing(index), node, flow));
+        if (flow.stopped) {
+            // It is called with what was awaited
+            return;
+        }
         if (target) {
             flow.calls(target, node);
         } else if (!declaration || ours) {

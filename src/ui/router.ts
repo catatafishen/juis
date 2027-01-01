@@ -34,6 +34,38 @@ function withoutBase(pathname: string): string {
     return path.startsWith(base) ? path.slice(base.length) || "/" : path;
 }
 
+/**
+ * The id of the element that the address names, as `storage` in `/settings#storage`, for as long as it may still come:
+ * the browser looks for it once, when the address changes, and the view that has it may not be there then.
+ */
+let wantedSection = "";
+
+const wantSection = () => wantedSection = unescaped(location.hash.slice(1));
+
+/** Scrolls to the element that the address names, and gives it, if it is there. It may come until all views are there. */
+function showSection(): HTMLElement | null {
+    const section = wantedSection ? document.getElementById(wantedSection) : null;
+    if (section) {
+        section.scrollIntoView();
+        if (arrival) {
+            arrival.section = section;
+        }
+    }
+    // Later it would be a jump of a page that the user reads
+    if (section || once(() => trail.value.every(kept => kept.title() !== undefined))) {
+        wantedSection = "";
+    }
+    return section;
+}
+
+/** Gives an element the focus that the user cannot give it, without scrolling to it. */
+function focusOn(element: HTMLElement): void {
+    if (!element.hasAttribute("tabindex")) {
+        element.setAttribute("tabindex", "-1");
+    }
+    element.focus({preventScroll: true});
+}
+
 function show(path: string, search: string, isArrival = true): void {
     if (isArrival && path !== currentPath.peek()) {
         arrive();
@@ -46,13 +78,20 @@ function show(path: string, search: string, isArrival = true): void {
 
 const followAddress = () => show(withoutBase(location.pathname), location.search);
 
+/** The user went back or forward, or to a part of the same page: the browser scrolls by itself. */
+const followHistory = () => {
+    wantedSection = "";
+    followAddress();
+};
+
 /**
  * Follows the address bar. `base` is the prefix the application is served under, such as `/next`. Calling it again
  * changes the prefix and listens no second time: a listener that is already added is not added again.
  */
 export function startRouting(base = ""): void {
     basePath = base;
-    addEventListener("popstate", followAddress);
+    addEventListener("popstate", followHistory);
+    wantSection();
     followAddress();
 }
 
@@ -61,15 +100,31 @@ export function startRouting(base = ""): void {
  * is for an address that leads on to another and for one that follows what the user does on the page. The focus stays
  * where it is then, and so does what is scrolled to while the path is the same, as when a search follows what is typed.
  * Another path is another page, which is shown from its top.
+ *
+ * An address that ends in the id of an element, as `/settings#storage`, is shown from that element, once the view is
+ * there and its title is known. The address that is shown already gets no second place in the history.
  */
 export function navigate(path: string, options: { replace?: boolean } = {}): void {
-    history[options.replace ? "replaceState" : "pushState"](null, "", basePath + path);
+    if (new URL(basePath + path, document.baseURI).href !== location.href) {
+        history[options.replace ? "replaceState" : "pushState"](null, "", basePath + path);
+    }
     // From the address bar, as when the user comes back to it: one address has one form, however a link writes it
     const shown = withoutBase(location.pathname);
     const isSamePage = shown === currentPath.peek();
     show(shown, location.search, !options.replace);
-    if (!options.replace || !isSamePage) {
-        scrollTo(0, 0);
+    if (options.replace && isSamePage) {
+        return;
+    }
+    scrollTo(0, 0);
+    if (wantSection()) {
+        // Before the page is painted, and after the views have followed the address, which they do later in an effect
+        queueMicrotask(() => {
+            const section = showSection();
+            // That of another page gets the focus with its view
+            if (section && isSamePage) {
+                focusOn(section);
+            }
+        });
     }
 }
 
@@ -263,6 +318,8 @@ let arrival: {
     readonly origin: Element | null;
     /** What was given the focus since then, and the view it is of. */
     placed?: { readonly element: Element; readonly view: Kept };
+    /** The element that the address names, once it is there. */
+    section?: HTMLElement;
 } | undefined;
 
 function arrive(): void {
@@ -274,7 +331,8 @@ function arrive(): void {
 /**
  * Puts the focus on the heading of what the user came to, as the browser does with a new document: the keyboard goes
  * on from there, and a screen reader says where it is. It is the innermost view that was not shown before, once it is
- * known what it is called. A focus that the user or the view has moved meanwhile is left alone.
+ * known what it is called, and the element that the address names, if it names one. A focus that the user or the view
+ * has moved meanwhile is left alone.
  */
 function moveFocus(): void {
     const view = once(() => trail.value).findLast(kept => !arrival?.left.includes(kept));
@@ -287,11 +345,10 @@ function moveFocus(): void {
         return;
     }
     const content = view.view.peek()!.content.el;
-    const element = content.querySelector<HTMLElement>("h1") ?? content;
-    if (!element.hasAttribute("tabindex")) {
-        element.setAttribute("tabindex", "-1");
-    }
-    element.focus({preventScroll: true});
+    // One that was left with `replace` is no longer on the page
+    const section = arrival.section?.isConnected ? arrival.section : undefined;
+    const element = section ?? content.querySelector<HTMLElement>("h1") ?? content;
+    focusOn(element);
     arrival.placed = {element, view};
 }
 
@@ -337,7 +394,10 @@ export class Router<Patterns extends string> extends Component {
                 if (parts.length > 0) {
                     document.title = [...parts, read(name)].filter(Boolean).join(" · ");
                     // After all that follows the address has caught up, so that the view is in its place
-                    queueMicrotask(moveFocus);
+                    queueMicrotask(() => {
+                        showSection();
+                        moveFocus();
+                    });
                 }
             });
             this.onLeave(() => document.title = untracked(() => read(name)));

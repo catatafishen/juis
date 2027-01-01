@@ -31,7 +31,8 @@ export function readUntracked(name?: () => string): void {
         reportMisuse(new Error(`${what} was read while a view was built, where nothing `
             + "runs again when it changes: the view would go on showing what the value was. Read it where it is "
             + "shown, in a function child, an effect or a computed value, as in h(\"span\", () => entity.name). "
-            + "Where the value as it is now is what is meant, say so: once(() => entity.name)."));
+            + "Where the value as it is now is what is meant, say so: once(() => entity.name). "
+            + "That is not what untracked(...) says, which is for an effect and changes nothing here."));
     }
 }
 
@@ -177,6 +178,16 @@ export class Computed<T> extends Source implements Subscriber {
         this.#refresh();
         // Also of a failure, so that the reader runs again when what it came from has changed
         this.track();
+        return this.#given();
+    }
+
+    /** The value, without making the reader depend on it. */
+    peek(): T {
+        this.#refresh();
+        return this.#given();
+    }
+
+    #given(): T {
         if (this.#failure) {
             throw this.#failure.error;
         }

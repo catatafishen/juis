@@ -13,6 +13,7 @@ export class Followed<T extends AnyEntity> {
     readonly loading = signal(true);
     readonly error = signal<unknown>(undefined);
     readonly #value;
+    readonly #reloads = signal(0);
     #lastRequest = 0;
     #lastId: IdOf<T> | undefined;
 
@@ -26,11 +27,13 @@ export class Followed<T extends AnyEntity> {
             const entity = model.ingest(wanted);
             // Also when it is loaded, as it may be deleted
             (entity as unknown as EntityObject).$version.track();
-            return entity.isLoaded && !(entity as unknown as EntityObject).$isDeleted ? entity : undefined;
+            const {$isDeleted, $isGone} = entity as unknown as EntityObject;
+            return entity.isLoaded && !$isDeleted && !$isGone ? entity : undefined;
         });
         owner.effect(() => {
             const wanted = id();
             model.revision.track();
+            this.#reloads.track();
             const request = ++this.#lastRequest;
             const settle = (error?: unknown) => batch(() => {
                 const isGone = error instanceof NotFoundError;
@@ -67,5 +70,10 @@ export class Followed<T extends AnyEntity> {
      */
     get value(): T | undefined {
         return this.#value.value;
+    }
+
+    /** Has it fetched again, once its owner is shown if it is not. */
+    reload(): void {
+        this.#reloads.update(count => count + 1);
     }
 }

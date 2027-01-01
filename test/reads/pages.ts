@@ -2,6 +2,7 @@
 import {signal} from "juis/core";
 import {type Component, h} from "juis/ui";
 
-const names = signal(["a"]);
+export const names = signal(["a"]);
 
 export const listed = (): Component => h("p", names.value.join()); // unfollowed
+export const listedElsewhere = (): Component => h("p", names.value.join()); // unfollowed

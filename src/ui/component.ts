@@ -1,20 +1,25 @@
 import {Emitter} from "../core/events.ts";
-import {buildingLater, Effect, type Reactive, refuseInComputed, type Schedule, throwAny, untracked, viewsAre} from "../core/signals.ts";
+import {buildingLater, Effect, once, type Reactive, refuseInComputed, type Schedule, throwAny, untracked, viewsAre} from "../core/signals.ts";
 
 type Tag = keyof HTMLElementTagNameMap;
 /** A tag name, optionally followed by css classes: `"div.field.is-horizontal"`. */
 export type TagSpec<K extends Tag = Tag> = K | `${K}.${string}`;
 
 type Text = string | number | null | undefined | false;
-/** What a function child may return: text, one component or a list of components. It is called again on changes. */
-type DynamicChild = () => Text | Component | readonly Component[];
+/** What is left out where a child may be. */
+type Nothing = null | undefined | false;
+/**
+ * What a function child may return: text, one component or a list of components, of which what is null, undefined or
+ * false is left out. It is called again on changes.
+ */
+type DynamicChild = () => Text | Component | readonly (Component | Nothing)[];
 export type Child = Component | Node | Text | DynamicChild;
 
 /** An attribute is left out while its value is null, undefined or false, and stands without a value while it is true. */
 type Attribute = string | number | boolean | null | undefined;
 type Attributes<Names extends string> = { [Name in Names]?: Reactive<Attribute> };
 
-type GlobalAttributes = Attributes<"id" | "title" | "tabindex" | "hidden" | "role" | "draggable" | "lang" | "dir">;
+type GlobalAttributes = Attributes<"id" | "title" | "tabindex" | "hidden" | "role" | "draggable" | "lang" | "dir" | "inert">;
 type FormControlAttributes = Attributes<"name" | "disabled" | "required" | "autofocus">;
 type TextControlAttributes = FormControlAttributes
     & Attributes<"value" | "placeholder" | "readonly" | "maxlength" | "minlength" | "autocomplete">;
@@ -27,13 +32,15 @@ type ElementAttributes<E> =
         : E extends HTMLSelectElement ? FormControlAttributes & Attributes<"value" | "multiple">
         : E extends HTMLOptionElement ? Attributes<"value" | "selected" | "disabled" | "label">
         : E extends HTMLButtonElement ? FormControlAttributes & { type?: "button" | "submit" | "reset" } & Attributes<"value">
-        : E extends HTMLAnchorElement ? Attributes<"href" | "target" | "rel" | "download">
+        : E extends HTMLAnchorElement ? Attributes<"href" | "target" | "rel" | "download" | "referrerpolicy">
         : E extends HTMLLabelElement ? Attributes<"for">
         : E extends HTMLTableCellElement ? Attributes<"colspan" | "rowspan" | "scope">
-        : E extends HTMLImageElement ? Attributes<"src" | "alt" | "width" | "height" | "loading">
-        : E extends HTMLIFrameElement ? Attributes<"src" | "srcdoc" | "sandbox" | "width" | "height">
+        : E extends HTMLImageElement ? Attributes<"src" | "alt" | "width" | "height" | "loading" | "decoding" | "referrerpolicy">
+        : E extends HTMLIFrameElement ? Attributes<"src" | "srcdoc" | "sandbox" | "width" | "height" | "referrerpolicy">
         : E extends HTMLFormElement ? Attributes<"action" | "method" | "novalidate" | "autocomplete">
         : E extends HTMLProgressElement ? Attributes<"value" | "max">
+        // Not of a dialog, which showModal() opens as one
+        : E extends HTMLDetailsElement ? Attributes<"open">
         : unknown;
 
 /**
@@ -56,6 +63,9 @@ const MARK = "juis";
 /** Set as a property of the element: the attribute of the same name only gives the initial state. */
 const ELEMENT_PROPERTIES = new Set(["value", "checked", "disabled", "selected"]);
 
+/** What the value of a range has to fit: the browser changes one that does not. */
+const RANGE_LIMITS = new Set(["min", "max", "step"]);
+
 /** The tag and the classes of each spec: a table asks for the same few for every row. */
 const specs = new Map<string, { tag: string; classes: string }>();
 
@@ -71,10 +81,14 @@ function createElement<E extends HTMLElement>(spec: string): E {
     return element;
 }
 
+const isNothing = (value: unknown): value is Nothing => value === null || value === undefined || value === false;
+
 function setAttribute(element: HTMLElement, name: string, value: Attribute): void {
-    if (ELEMENT_PROPERTIES.has(name)) {
+    const isLeftOut = isNothing(value);
+    // A progress bar without a value says that it is not known how far it is, and the property can only say how far
+    if (ELEMENT_PROPERTIES.has(name) && !(isLeftOut && element.localName === "progress")) {
         (element as unknown as Record<string, Attribute>)[name] = value ?? "";
-    } else if (value === null || value === undefined || value === false) {
+    } else if (isLeftOut) {
         element.removeAttribute(name);
     } else {
         const text = value === true ? "" : String(value);
@@ -188,11 +202,13 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
     #removed: Set<Component> | undefined;
     #effects: Effect[] | undefined;
     #cleanups: (() => void)[] | undefined;
+    #shows: (() => void)[] | undefined;
     #leaves: (() => void)[] | undefined;
     readonly #maker = makingFor;
     /**
      * Of a select that was given a value: the value while there is no option for it, as options are added after it was
-     * given and may come from the server later still, and what the browser shows meanwhile.
+     * given and may come from the server later still, and what the browser shows meanwhile. Of a range it is the same:
+     * the value while the limits do not let it be shown.
      */
     #choice: { readonly missing: string | undefined; readonly shown: string } | undefined;
     #attached = false;
@@ -244,7 +260,7 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
             this.#addDynamic(child, reference);
         } else if (child instanceof Node) {
             this.el.insertBefore(child, reference);
-        } else if (child !== null && child !== undefined && child !== false) {
+        } else if (!isNothing(child)) {
             this.el.insertBefore(document.createTextNode(String(child)), reference);
         }
         return child;
@@ -283,7 +299,8 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
             if (key.startsWith("on") && typeof value === "function") {
                 this.el.addEventListener(key.slice(2), value as EventListener);
             } else {
-                this.#bind(value as Reactive<Attribute>, attribute => setAttribute(this.el, key, attribute));
+                this.#bind(value as Reactive<Attribute>, RANGE_LIMITS.has(key) ? limit => this.#setLimit(key, limit)
+                    : attribute => setAttribute(this.el, key, attribute));
             }
         }
         if ("value" in props) {
@@ -318,6 +335,44 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
             return;
         }
         (this.#cleanups ??= []).push(cleanup);
+    }
+
+    /**
+     * Runs `start` each time the component is shown, at once if it is shown now, and what `start` returns when it is
+     * taken from the page or destroyed: for what must not go on behind a view that is kept but not shown, such as a
+     * timer or a listener of the window. An effect only waits then, and cleans up when it runs again or ends. Nothing
+     * that `start` reads is followed, and it is no part of a build.
+     */
+    onShow(start: () => unknown): void {
+        if (this.#destroyed) {
+            return;
+        }
+        let running: { stop?: unknown } | undefined;
+        const end = ({stop}: { stop?: unknown }) => {
+            if (typeof stop === "function") {
+                (stop as () => void)();
+            }
+        };
+        const show = () => {
+            if (running || !this.#attached) {
+                return;
+            }
+            const started: { stop?: unknown } = running = {};
+            once(() => {
+                started.stop = start();
+            });
+            // It may have been taken from the page by what `start` did, as by going to another address
+            if (running !== started) {
+                end(started);
+            }
+        };
+        (this.#shows ??= []).push(show);
+        this.onLeave(() => {
+            const stopped = running;
+            running = undefined;
+            end(stopped ?? {});
+        });
+        show();
     }
 
     /**
@@ -357,6 +412,10 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
     }
 
     #setValue(value: Attribute): void {
+        if (this.#isRange()) {
+            this.#setRange(String(value ?? ""));
+            return;
+        }
         setAttribute(this.el, "value", value);
         const select = this.el as unknown as HTMLSelectElement;
         if (this.el.localName === "select" && !select.multiple) {
@@ -365,12 +424,37 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
         }
     }
 
+    #isRange(): boolean {
+        return this.el.localName === "input" && (this.el as unknown as HTMLInputElement).type === "range";
+    }
+
+    #setRange(given: string): void {
+        const range = this.el as unknown as HTMLInputElement;
+        range.value = given;
+        this.#choice = {missing: range.value === given ? undefined : given, shown: range.value};
+    }
+
+    /**
+     * The limits and the value of a range each follow their own signals, in an order that nobody decides. A value that
+     * came before its limits was made to fit the old ones, so it is set again after each of them.
+     */
+    #setLimit(name: string, limit: Attribute): void {
+        const chosen = this.#isRange() ? this.#chosen() : undefined;
+        setAttribute(this.el, name, limit);
+        if (chosen !== undefined) {
+            this.#setRange(chosen);
+        }
+    }
+
     /** The select that what is in this element is an option of. */
     #select(): Component {
         return this.el.localName === "optgroup" && this.parent instanceof Component ? this.parent : this;
     }
 
-    /** What is to be chosen when the options of a select are others: what it was given, or what the user chose since. */
+    /**
+     * What is to be chosen when the options of a select or the limits of a range are others: what it was given, or what
+     * the user chose since.
+     */
     #chosen(): string | undefined {
         if (!this.#choice) {
             return undefined;
@@ -456,9 +540,11 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
             if (rendered instanceof Component) {
                 next = [rendered];
             } else if (Array.isArray(rendered)) {
-                next = rendered as readonly Component[];
+                const isShown = (item: Component | Nothing): item is Component => !isNothing(item);
+                const list = rendered as readonly (Component | Nothing)[];
+                next = list.every(isShown) ? list : list.filter(isShown);
             } else {
-                const data = rendered === null || rendered === undefined || rendered === false ? "" : String(rendered as string | number);
+                const data = isNothing(rendered) ? "" : String(rendered as string | number);
                 if (!text) {
                     text = document.createTextNode(data);
                     onlyText = [text];
@@ -549,9 +635,7 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
         // All of it is shown or taken out, also when something of it fails
         let failures = doForEach(this.#effects, effect => attached ? effect.resume() : effect.pause());
         failures = doForEach(this.#children, child => child.#setAttached(attached), failures);
-        if (!attached) {
-            failures = doForEach(this.#leaves, left => left(), failures);
-        }
+        failures = doForEach(attached ? this.#shows : this.#leaves, step => step(), failures);
         throwFailures(failures, "parts of a view");
     }
 }

@@ -6,7 +6,7 @@ import {
     type Adapter, connect, type Entity, eq, type JsonObject, Model, NotFoundError, onLoadFailure, Query, type ReadOnlyEntity,
     ReadOnlyModel, type Ref, type Row,
 } from "../src/data.ts";
-import {Component, h} from "../src/ui/component.ts";
+import {Component, h, keyed} from "../src/ui/component.ts";
 
 interface Customer extends Entity {
     name: string | null;
@@ -120,6 +120,78 @@ test("a write that the server has done is done, whatever becomes of what is fetc
     await send(bill);
     assert.deepEqual(failures, ["Bill 1", "Bill 1"]);
     assert.equal(Bill.revision.peek(), lists + 1);
+});
+
+test("what an action makes an end of here is gone before anything is asked about it, and may come back", async () => {
+    let isMember = true;
+    adapter.get = async (model, ids) => {
+        calls.push(`get ${model.name}`);
+        return isMember ? ids.map(id => ({id, name: "readers", note: null})) : [];
+    };
+    adapter.list = async model => {
+        calls.push(`list ${model.name}`);
+        if (model.name === "ItemReport" && !isMember) {
+            throw new Error("no access");
+        }
+        return {rows: [], total: 0};
+    };
+    adapter.act = async () => {
+        isMember = false;
+        return undefined;
+    };
+    const leave = Item.action("leave");
+    const page = h("div");
+    const followed = Item.follow(() => 71, page);
+    page.add(keyed(() => followed.value, item => {
+        if (!item) {
+            return h("p", "not here");
+        }
+        const part = h("p", () => item.name);
+        void new Query(ItemReport, () => ({}), part);
+        return part;
+    }));
+    Component.mount(page);
+    await wait();
+    assert.equal(page.el.textContent, "readers");
+    const item = Item.peek(71)!;
+    calls = [];
+    await leave(item);
+    await wait();
+    assert.equal(page.el.textContent, "not here");
+    assert.deepEqual([calls.filter(call => call.startsWith("list")), failures], [[], []]);
+
+    // As when the user joins again: the server has the same one
+    isMember = true;
+    Item.ingest({id: 71, name: "readers again"});
+    Model.changed(["Item"]);
+    await wait();
+    assert.equal(page.el.textContent, "readers");
+
+    // That the server could not be asked does not say that it is gone
+    adapter.act = async () => undefined;
+    adapter.get = offline;
+    await leave(item);
+    assert.equal(followed.value, item);
+    page.destroy();
+});
+
+test("what is followed can be fetched again, and waits for its page to be shown", async () => {
+    const page = h("div");
+    const followed = Customer.follow(() => 72, page);
+    page.onLeave(() => followed.reload());
+    const root = Component.mount(h("div", page));
+    await wait();
+    calls = [];
+    root.detach(page);
+    await wait();
+    assert.deepEqual(calls, []);
+    root.add(page);
+    await wait();
+    assert.deepEqual(calls, ["get Customer"]);
+    followed.reload();
+    await wait();
+    assert.deepEqual(calls, ["get Customer", "get Customer"]);
+    root.destroy();
 });
 
 test("what the user types while a hook waits is neither blamed on the hook nor lost", async () => {

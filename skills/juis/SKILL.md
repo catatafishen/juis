@@ -31,7 +31,7 @@ sources under `node_modules/juis/src` are documented and are the reference.
 4. **`once` returns values, never a view.** Read the options in `once`, build the view outside:
    `new Table(model, once(() => columnsOf(settings)))`.
 5. **Effects of a view are `component.effect(…)`**, never the free `effect(…)`. Inside an effect, `untracked(() =>
-   …)` does something without following what it reads.
+   …)` does something without following what it reads. It changes nothing in a build, where `once` is meant.
 6. **Structure that depends on a value takes `keyed`; a list takes `each`.** The builder gets the key as its
    argument and must not read the value again. A plain function child that builds components is rebuilt whenever
    anything it read changes, including everything read while building them, so use it for text and for choosing
@@ -71,7 +71,8 @@ sources under `node_modules/juis/src` are documented and are the reference.
 16. **A routed view is `{title, content}`.** The title is this view's own part only: the routers add those of the outer
     views and the name of the application. `null` adds nothing, and a function that gives `undefined` means "not known
     yet", so give it a text when there is no such entity. Never set `document.title`, and never move the focus after a
-    navigation: the router does both. Give each view an `h1`, which is what gets the focus.
+    navigation: the router does both. Give each view an `h1`, which is what gets the focus. Do not scroll to a part of a
+    page yourself: `link("/settings#storage", …)` does, and waits for it while the title is not known yet.
 17. **One router for each view, and a nested one takes the context**: `router(routes, context)`. What is beside or
     outside of the router follows the address and never the view: `isAt("/bills/*")` for the current item of a menu,
     `pages.paramsOf("/customers/:id/*")?.id` for a parameter, `context.rest()` inside a view. Do not compare
@@ -306,6 +307,22 @@ Something that must stop when the view is left or ends:
 ```ts
 component.onLeave(() => camera.stop());
 component.onDestroy(() => socket.close());
+```
+
+Something that runs while the view is shown, as a timer or a listener of the window. Do not start it in an effect, which
+waits while the view is away but does not clean up then:
+
+```ts
+component.onShow(() => {
+    const timer = setInterval(showTime, 1000);
+    return () => clearInterval(timer);
+});
+```
+
+A list or an entity that others change while the user is on another page, fetched again when they come back:
+
+```ts
+page.onLeave(() => query.reload());     // also of what Model.follow gives
 ```
 
 ## Before finishing

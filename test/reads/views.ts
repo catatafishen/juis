@@ -43,6 +43,14 @@ const tabbedOf = <T extends Entity>(entity: T, tabs: (entity: T) => readonly Tab
 const opened = (load: () => Promise<{ default: () => Component }>): Promise<Component> =>
     load().then(module => building(() => module.default()));
 
+declare const load: () => Promise<Note>;
+const textOf = (read: Note): string => read.text;
+/** Something that a view starts and that goes on without it. */
+const started = (work: () => Promise<unknown>): Component => {
+    void work();
+    return h("p");
+};
+
 const options = {
     name: "App",
     notFound: () => ({title: "Not found", content: h("p")}),
@@ -64,6 +72,15 @@ export const followed = [
     building(() => h("p", () => greeting())),
     building(() => h("p", () => `${total.sum} ${followedTotal.value?.sum}`)),
     building(() => h("a", {"aria-current": () => isAt("/bills/*") ? "page" : null})),
+    // What is read of what was awaited, or done with it, comes after the build too
+    building(() => started(async () => {
+        await load();
+        return name.value;
+    })),
+    building(() => started(async () => (await load()).text)),
+    building(() => started(async () => `${(await load()).text}`)),
+    building(() => started(async () => textOf(await load()))),
+    building(() => started(async () => (await Promise.all([load()])).map(read => read.text))),
     router([route("/followed", () => ({title: () => name.value, content: h("p", () => name.value)}))], options),
 ];
 
@@ -87,6 +104,11 @@ export const unfollowed = [
     // What is settled at once may make a view later, which is a build again
     building(() => tabbed(once(() => [{view: () => h("p", note.text + name.value)}]))), // unfollowed
     opened(() => import("./pages.ts").then(pages => ({default: pages.listed}))),
+    opened(() => import("./arrow.ts")),
+    opened(() => import("./named.ts")),
+    opened(() => import("./passedOn.ts")),
+    building(() => started(async () => name.value + (await load()).text)), // unfollowed
+    building(() => started(async () => console.log(name.value, await load()))), // unfollowed
     building(() => tabbedOf(note, entity => {
         const text = entity.text;
         return [{view: () => h("p", text)}, ...(text ? [{view: () => h("p", entity.text + names.value.length)}] : [])]; // unfollowed

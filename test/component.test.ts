@@ -200,6 +200,93 @@ test("a kept view is told each time it leaves the page, and once more when it is
     assert.equal(left, 2);
 });
 
+test("what is started when a view is shown is stopped when it is left, each time", () => {
+    const log: string[] = [];
+    const other = signal(1);
+    const page = h("p");
+    page.onShow(() => {
+        // Read, and not followed
+        log.push(`start ${other.value}`);
+        return () => log.push("stop");
+    });
+    page.onShow(() => log.length);
+    assert.equal(log.length, 0);
+    const root = Component.mount(h("div", page));
+    other.value = 2;
+    assert.deepEqual(log, ["start 1"]);
+    root.detach(page);
+    root.detach(page);
+    assert.deepEqual(log, ["start 1", "stop"]);
+    root.add(page);
+    assert.deepEqual(log, ["start 1", "stop", "start 2"]);
+
+    // At once in a page that is shown, and it is no part of the build
+    building(() => page.onShow(() => {
+        log.push(`late ${other.value}`);
+        return () => log.push("late stop");
+    }));
+    page.destroy();
+    assert.deepEqual(log.slice(3), ["late 2", "stop", "late stop"]);
+    page.onShow(() => log.push("never"));
+    assert.equal(log.length, 6);
+
+    // One that was never shown has nothing to stop
+    const unseen = h("p");
+    unseen.onShow(() => () => log.push("never"));
+    unseen.destroy();
+    assert.equal(log.length, 6);
+    root.destroy();
+});
+
+test("what is started when a view is shown and takes it from the page is stopped, and starts once", () => {
+    const log: string[] = [];
+    const page = h("p");
+    const root = Component.mount(h("div"));
+    let isLeaving = true;
+    // As an effect of a part of it, which runs before the page itself has been told
+    page.add(h("i")).effect(() => page.onShow(() => {
+        log.push("start");
+        if (isLeaving) {
+            root.detach(page);
+        }
+        return () => log.push("stop");
+    }));
+    root.add(page);
+    assert.deepEqual(log, ["start", "stop"]);
+    isLeaving = false;
+    root.add(page);
+    assert.deepEqual(log, ["start", "stop", "start"]);
+    root.destroy();
+    assert.deepEqual(log, ["start", "stop", "start", "stop"]);
+});
+
+test("what is null, undefined or false in a list of a function child is left out", () => {
+    const isShown = signal(false);
+    const [first, last] = [h("b", "first"), h("b", "last")];
+    const list = Component.mount(h("div", () => [null, first, isShown.value && h("i", "between"), undefined, last]));
+    assert.equal(list.el.textContent, "firstlast");
+    isShown.value = true;
+    assert.equal(list.el.textContent, "firstbetweenlast");
+    isShown.value = false;
+    assert.equal(list.el.textContent, "firstlast");
+    assert.equal(first.destroyed || last.destroyed, false);
+    list.destroy();
+});
+
+test("a progress bar without a value does not say how far it is", () => {
+    const done = signal<number | null>(null);
+    const bar = Component.mount(h("progress", {max: 10, value: () => done.value}));
+    assert.equal(bar.el.hasAttribute("value"), false);
+    done.value = 0;
+    assert.equal(bar.el.getAttribute("value"), "0");
+    done.value = 4;
+    assert.equal(bar.el.value, 4);
+    done.value = null;
+    assert.equal(bar.el.hasAttribute("value"), false);
+    bar.destroy();
+    assert.equal(h("input", {value: null}).el.value, "");
+});
+
 test("what a function child keeps can be shown again, and what it did not keep cannot", () => {
     const shown = signal(true);
     let keptPage: Component | undefined;
@@ -231,6 +318,10 @@ test("a child that was taken out is destroyed with the component it was taken ou
 test("the properties of an element are checked against the kind of element", () => {
     const input = h("input.input", {type: "number", step: 1, "data-header": "Price", oninput: event => event.currentTarget.value});
     assert.equal(input.el.getAttribute("step"), "1");
+    h("img", {alt: "", decoding: "async", referrerpolicy: "no-referrer"});
+    h("a", {href: "/", referrerpolicy: "no-referrer"});
+    const details = h("details", {inert: () => false, open: () => true}, h("summary", "more"));
+    assert.deepEqual([details.el.hasAttribute("open"), details.el.hasAttribute("inert")], [true, false]);
     // @ts-expect-error a listener with a misspelt name
     h("button", {onclik: () => {}});
     // @ts-expect-error an attribute that no element has
@@ -239,6 +330,8 @@ test("the properties of an element are checked against the kind of element", () 
     h("div", {href: "/"});
     // @ts-expect-error a kind of button that there is not
     h("button", {type: "text"});
+    // @ts-expect-error a dialog is opened with showModal()
+    h("dialog", {open: true});
     // @ts-expect-error a property of a DOM node is no attribute
     h("div", {textContent: "text"});
 });
@@ -350,6 +443,70 @@ test("the value of an input is set after what it has to fit, in whatever order t
     };
     input.set({value: 500, type: "range", max: () => 1000});
     assert.deepEqual(order, ["type", "max", "value"]);
+});
+
+/** A range as in a browser, which fits the value to the limits that there are when it is set, and when they change. */
+function likeABrowser(range: HTMLInputElement): void {
+    let value = 50;
+    const limit = (name: string, otherwise: number) => Number(range.getAttribute(name) ?? otherwise);
+    const fit = (given: number) => {
+        const [min, step] = [limit("min", 0), limit("step", 1)];
+        value = min + Math.round((Math.max(min, Math.min(given, limit("max", 100))) - min) / step) * step;
+    };
+    Object.defineProperty(range, "value", {get: () => String(value), set: (given: string) => fit(Number(given))});
+    const {setAttribute} = range;
+    range.setAttribute = function (name: string, text: string) {
+        setAttribute.call(this, name, text);
+        fit(value);
+    };
+}
+
+test("a range shows the value that it was given, in whatever order the value and its limits change", () => {
+    const at = signal(0);
+    const ranges = ["nothing", "style", "title"].map(reader => {
+        // Of its own, as what reads the value before the limits has the value set before them
+        const chapter = computed(() => [[0, 300], [300, 900], [900, 7000]].find(([, to]) => at.value < to!)!);
+        const [min, max, value] = [computed(() => chapter.value[0]!), computed(() => chapter.value[1]!), computed(() => at.value)];
+        const part = () => `${value.value / max.value}`;
+        const range = h("input");
+        likeABrowser(range.el);
+        return mounted(range.set({
+            ...reader === "style" && {style: {"--part": part}}, ...reader === "title" && {title: part},
+            type: "range", min: () => min.value, max: () => max.value, value: () => value.value,
+        }));
+    });
+    for (const second of [6445, 20, 899, 300, 6999, 0]) {
+        at.value = second;
+        assert.deepEqual(ranges.map(range => range.el.value), ranges.map(() => String(second)));
+    }
+    ranges.forEach(range => range.destroy());
+});
+
+test("a range whose limits come late shows its value then, and keeps what the user chose", () => {
+    const [max, step] = [signal(100), signal(1)];
+    const range = h("input");
+    likeABrowser(range.el);
+    mounted(range.set({type: "range", max: () => max.value, step: () => step.value, value: 500.5}));
+    assert.equal(range.el.value, "100");
+    max.value = 7000;
+    assert.equal(range.el.value, "501");
+    step.value = 0.5;
+    assert.equal(range.el.value, "500.5");
+    // As the user does, which tells nobody until the button is let go
+    range.el.value = "70";
+    max.value = 200;
+    assert.equal(range.el.value, "70");
+    max.value = 50;
+    assert.equal(range.el.value, "50");
+    max.value = 100;
+    assert.equal(range.el.value, "70");
+    range.destroy();
+
+    // The browser leaves the value of any other input as it is, so it is not written while the user types
+    const field = mounted(h("input", {type: "number", max: () => max.value, value: 5}));
+    Object.defineProperty(field.el, "value", {set: () => assert.fail("the value was written")});
+    max.value = 300;
+    field.destroy();
 });
 
 test("an attribute is written when it is another one, and when something else has changed it", () => {

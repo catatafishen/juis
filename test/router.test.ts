@@ -129,6 +129,100 @@ test("the page is scrolled to its top for another address, and not for one that 
     Object.assign(globalThis, {scrollTo: () => undefined});
 });
 
+test("an address that is shown already gets no second place in the history", () => {
+    show(link("/q?text=a", "a"), router([route("/q", () => view(null, "q"))], pages));
+    const scrolls: number[] = [];
+    navigate("/q?text=a");
+    const places = history.length;
+    Object.assign(globalThis, {scrollTo: () => scrolls.push(history.length)});
+    document.querySelector("a")!.click();
+    navigate("/q?text=a");
+    // It is shown from its top again, as a browser does
+    assert.deepEqual(scrolls, [places, places]);
+    navigate("/q?text=b");
+    assert.equal(history.length, places + 1);
+    Object.assign(globalThis, {scrollTo: () => undefined});
+});
+
+/** Notes the id of each element that the page is scrolled to, and "top". */
+const scrolling = () => {
+    const seen: string[] = [];
+    Object.assign(globalThis, {scrollTo: () => seen.push("top")});
+    window.HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+        seen.push(this.id);
+    };
+    return () => seen.splice(0);
+};
+
+test("an address that names an element is shown from it, with the focus there", async () => {
+    const scrolled = scrolling();
+    const settings = () => ({title: "Settings", content: h("div", h("h1", "settings"), h("h2", {id: "köp"}, "storage"), h("h2", {id: "b"}, "devices"))});
+    show(h("h2", {id: "outside"}), router([route("/", () => view(null, "home")), route("/settings", settings)], pages));
+    await tick();
+    navigate("/settings#köp");
+    await tick();
+    assert.deepEqual([scrolled(), focused()], [["top", "köp"], "storage"]);
+    // On the same page too, and again when it is asked for again
+    navigate("/settings#b");
+    await tick();
+    navigate("/settings#b");
+    await tick();
+    assert.deepEqual([scrolled(), focused()], [["top", "b", "top", "b"], "devices"]);
+    // One that is not there leaves the page at its top, and is not waited for
+    navigate("/settings#none");
+    await tick();
+    show(h("p", {id: "none"}));
+    navigate("/settings?a=1", {replace: true});
+    await tick();
+    assert.deepEqual(scrolled(), ["top"]);
+    // What only changes the address of the page leaves it where it is
+    navigate("/settings?a=2#b", {replace: true});
+    await tick();
+    assert.deepEqual([scrolled(), location.hash], [[], "#b"]);
+    navigate("/");
+    await tick();
+    assert.deepEqual([scrolled(), focused()], [["top"], "home"]);
+    Object.assign(globalThis, {scrollTo: () => undefined});
+});
+
+test("an element that the address names is waited for until the view is there and its title is known", async () => {
+    const scrolled = scrolling();
+    let load = (_module: { default: () => RoutedView }): void => undefined;
+    const name = signal<string | undefined>(undefined);
+    show(router([
+        // With an element of the same id, which is not the one that is meant
+        route("/", () => view(null, h("i", {id: "storage"}))),
+        lazyRoute("/slow", () => new Promise(resolve => load = resolve)),
+    ], pages));
+    await tick();
+    navigate("/slow#storage");
+    await tick();
+    assert.deepEqual(scrolled(), ["top"]);
+    // The page takes what it was asked for out of its address meanwhile
+    navigate("/slow?asked=1#storage", {replace: true});
+    load({default: () => ({title: () => name.value, content: h("div", h("h1", "slow"), () => name.value ? h("p", {id: "storage"}, "storage") : null)})});
+    await tick();
+    assert.deepEqual(scrolled(), []);
+    name.value = "Ada";
+    await tick();
+    assert.deepEqual([scrolled(), focused()], [["storage"], "storage"]);
+    name.value = "Ada Smith";
+    await tick();
+    assert.deepEqual(scrolled(), []);
+    Object.assign(globalThis, {scrollTo: () => undefined});
+});
+
+test("the first page is shown from the element that its address names, and the focus stays where it is", async () => {
+    const scrolled = scrolling();
+    history.replaceState(null, "", "/settings#storage");
+    startRouting();
+    show(router([route("/settings", () => ({title: null, content: h("div", h("p", {id: "storage"}, "storage"))}))], pages));
+    await tick();
+    assert.deepEqual(scrolled(), ["storage"]);
+    same(document.activeElement, document.body);
+    Object.assign(globalThis, {scrollTo: () => undefined});
+});
+
 test("a page that is replaced by another one is shown from its top, once the other one is there", () => {
     const shownAt: (string | null)[] = [];
     const shown = show(router([

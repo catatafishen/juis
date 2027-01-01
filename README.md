@@ -18,7 +18,7 @@ Until it is on npm, install the built package of a [release](https://github.com/
 its address:
 
 ```sh
-npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.22/juis-2.0.0-alpha.22.tgz
+npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-alpha.23/juis-2.0.0-alpha.23.tgz
 ```
 
 npm 12 fetches from an address outside the registry only where a project asks for it: put `allow-remote=root` in
@@ -83,7 +83,8 @@ does not hold in an event handler or after an `await`, which are not part of the
 
 - `once(() => …)` reads values as they are now, in a build. It gives values, never a view: make the view outside
   of it, from what was read.
-- `untracked(() => …)` does something inside an effect without following what it reads.
+- `untracked(() => …)` does something inside an effect without following what it reads. In a build it changes nothing:
+  there `once` is meant. One signal or computed value is read so with `total.peek()`.
 - `component.effect(…)` is the effect of a view: it waits while the view is not shown and ends with it. A free
   `effect(…)` lives as long as the program and is refused while a view is built.
 - Structure that depends on a value takes `keyed`, and a list takes `each`:
@@ -92,6 +93,9 @@ does not hold in an event handler or after an `await`, which are not part of the
 keyed(() => bill.paid, paid => paid ? h("p", "Paid") : payButton(bill))
 each(() => query.rows.value, bill => billRow(bill))
 ```
+
+A function child may also return a list of components that it has already, `() => [name, isOpen.value && details]`, of
+which `null`, `undefined` and `false` are left out.
 
 What is often a constant takes a plain value or a function, typed `Reactive<T>`: an attribute, a label, the address
 of a `link`. What is there only to follow a value takes a function and nothing else: the options of a `Query`, the
@@ -659,12 +663,18 @@ export default function customer(context: RouteContext<"/customers/:id/*">): Rou
 - **The focus** goes to the `h1` of the view that the user came to, or to the view if it has none, as a browser
   starts anew with a new document: the keyboard goes on from there, and a screen reader says where it is. Of nested
   views it is the innermost that was not shown before. It waits for a module and for a title that is not known yet.
+  Where the address names an element, as `/settings#storage`, the focus goes to that one.
   It stays where it is on the first page, when only the query changes, after `navigate(path, {replace: true})`, and
   when the view or the user has moved it. The heading is focused by the program, so a stylesheet may leave out its
   outline (`h1:focus { outline: none }`).
 - **The page is scrolled to its top** by `navigate` and by a link. With `replace` that is only for another path, as when
   what was shown has been deleted: where only the query changes, as with a search that follows what is typed, the page
   stays where it is.
+- **An address may name an element**: `link("/settings#storage", "Storage")` shows the page from the element with that
+  `id`, also when its module has to be fetched first. An element that comes with the data of the page is waited for while
+  the title is not known yet, so such a page gives `undefined` as its title until then. To an element of the page itself,
+  `h("a", {href: "#storage"}, "Storage")` is enough.
+- **A link to the page that is shown** shows it from its top and adds nothing to the history, as in any browser.
 - **One router for each view.** Two at once are an error: it could not be known which of them names the page. What is
   beside the router follows the address in a function: `context.rest()` in a view, and `isAt(pattern)` anywhere.
 - **What is outside follows the address, never the view.** A menu that depends on a parameter asks the router with
@@ -685,9 +695,23 @@ export default function customer(context: RouteContext<"/customers/:id/*">): Rou
   function: `rest()` for what follows the route, and `currentQuery.value.get("tab")` for a parameter after the
   `?`. The query is no part of the path: `navigate("/bills?tab=open")` shows the view of `/bills`, and every place
   that read `currentQuery` runs again.
-- **Leaving and ending.** `component.onLeave(…)` runs each time the view is taken out of the page, and its effects
-  wait until it is shown again. `component.onDestroy(…)` runs when it ends, which for a routed view is when its
-  router ends.
+- **Leaving, coming back and ending.** The effects of a view wait while it is out of the page. What an effect started
+  goes on, as it cleans up only when it runs again or ends. So what must not go on behind another page is started in
+  `component.onShow(…)`, which runs each time the view is shown. What it returns runs when the view is left:
+
+  ```ts
+  page.onShow(() => {
+      const timer = setInterval(showTime, 1000);
+      return () => clearInterval(timer);
+  });
+  ```
+
+  `component.onLeave(…)` runs each time the view is taken out of the page, and `component.onDestroy(…)` when it ends,
+  which for a routed view is when its router ends.
+- **Up to date when the user comes back.** A view that is shown again has what it had, unless something has been written
+  here that it is based on. Where others change it meanwhile, have it fetched again: `page.onLeave(() => query.reload())`.
+  Nothing is asked while the page is away, and it is asked once when it is shown again. What `Model.follow` gives has a
+  `reload()` too.
 - **A module that could not be fetched.** A `lazyRoute` shows `loading()` while its module is fetched and
   `error(…)` when that fails. A failed view is not kept, so the next visit tries again.
 

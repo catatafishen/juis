@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {batch, computed, effect, signal, untracked} from "../src/core/signals.ts";
+import {batch, building, computed, effect, signal, untracked} from "../src/core/signals.ts";
 
 test("an effect runs again when a signal it read changes", () => {
     const name = signal("a");
@@ -109,6 +109,36 @@ test("untracked reads do not create a dependency", () => {
     });
     ignored.value = 2;
     assert.equal(runs, 1);
+});
+
+test("a computed value is peeked at as it is now, without a dependency", () => {
+    const count = signal(1);
+    let runs = 0;
+    const doubled = computed(() => {
+        runs++;
+        return count.value * 2;
+    });
+    const seen: number[] = [];
+    const reading = effect(() => seen.push(doubled.peek()));
+    assert.deepEqual([doubled.peek(), runs], [2, 1]);
+    count.value = 2;
+    assert.deepEqual([seen, doubled.peek()], [[2], 4]);
+    // Nothing of a view goes on showing it, so it is no misuse to peek in a build
+    assert.equal(building(() => doubled.peek()), 4);
+    reading.dispose();
+
+    let tries = 0;
+    const failing = computed(() => {
+        tries++;
+        throw new Error("not yet");
+    });
+    assert.throws(() => failing.peek(), /not yet/);
+    assert.equal(tries, 1);
+});
+
+test("a value that is read in untracked while a view is built is told to be read in once", () => {
+    const name = signal("a");
+    assert.throws(() => building(() => untracked(() => name.value)), /say so: once\(.*untracked\(\.\.\.\)/);
 });
 
 test("the cleanup of an effect runs before the next run and on dispose", () => {
