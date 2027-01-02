@@ -290,6 +290,8 @@ else it sends, see [below](#everything-the-server-sends-is-a-model).
   is written in the code is checked by the compiler (`Bill.fieldAt("contact.name")`, `Bill.fieldsAt("number",
   "date")`); a name that comes from configuration goes to `findField`/`findFields`, which leave out what the model
   does not have.
+  Such a name may take one of many by its place, as `items.0.price`. An application that names them, as
+  `seats._window.price`, says what such a name means with `pickInPaths`, once at the start.
 - **`Ref<T>`** is a reference that may not be loaded. There are three ways to get what it refers to, by where the
   code runs:
 
