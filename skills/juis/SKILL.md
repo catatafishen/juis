@@ -89,7 +89,8 @@ sources under `node_modules/juis/src` are documented and are the reference.
 17. **One router for each view, and a nested one takes the context**: `router(routes, context)`. What is beside or
     outside of the router follows the address and never the view: `isAt("/bills/*")` for the current item of a menu,
     `pages.paramsOf("/customers/:id/*")?.id` for a parameter, `context.rest()` inside a view. Do not compare
-    `currentPath.value` with `startsWith`.
+    `currentPath.value` with `startsWith`. The tabs of a page are `link(path, {replace: true}, …)`, so that going back
+    leaves the page. Do not write an `onclick` with `navigate` for that: it takes ctrl-click from the browser.
 18. **How the server is asked is in the adapter of the application and nowhere else**: the object given to `connect`. For a
     server that speaks OData that is `odata({…})`, which is not copied or rewritten. Look there before you add an endpoint or an option. Another option for a list or a save is declared in `ListExtras` or
     `SaveExtras` and read there. A list with "show more" is `query.loadMore()` and `query.hasMore`, and not a

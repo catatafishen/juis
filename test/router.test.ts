@@ -510,6 +510,72 @@ test("the focus goes to the heading of the innermost view that is another one, a
     assert.equal(focused(), "start");
 });
 
+/** The addresses that are added to the history, and those that take the place of another, until it is ended. */
+const historyOf = () => {
+    const {pushState, replaceState} = history;
+    const added: string[] = [];
+    const replaced: string[] = [];
+    history.pushState = (data, title, url) => {
+        added.push(String(url));
+        pushState.call(history, data, title, url);
+    };
+    history.replaceState = (data, title, url) => {
+        replaced.push(String(url));
+        replaceState.call(history, data, title, url);
+    };
+    return {added, replaced, end: () => Object.assign(history, {pushState, replaceState})};
+};
+
+test("a link with replace takes the place of the present address, and the focus stays on it", async () => {
+    const tabs = h("nav",
+        link("/acme/contacts/42/invoices", {replace: true, class: "tab"}, "Invoices"),
+        link(() => "/acme/contacts/42/notes", {replace: true}, "Notes"),
+        link("/acme/contacts/42", {replace: false}, "Contact"));
+    show(tabs, nested(() => "Jane"));
+    navigate("/acme");
+    navigate("/acme/contacts/42/invoices");
+    await tick();
+    const [invoices, notes, contact] = [...tabs.el.querySelectorAll("a")] as HTMLElement[] as [HTMLElement, HTMLElement, HTMLElement];
+    const places = historyOf();
+    notes.focus();
+    notes.click();
+    await tick();
+    assert.deepEqual([currentPath.value, document.title], ["/acme/contacts/42/notes", "Notes · Jane · acme · App"]);
+    same(document.activeElement, notes);
+    invoices.click();
+    await tick();
+    assert.deepEqual([places.added, places.replaced], [[], ["/acme/contacts/42/notes", "/acme/contacts/42/invoices"]]);
+    // The one that is shown already has nothing to replace
+    invoices.click();
+    contact.click();
+    places.end();
+    assert.deepEqual([places.added, places.replaced.length], [["/acme/contacts/42"], 2]);
+    // It is for the link, and nothing that the element has
+    assert.deepEqual([invoices, contact].map(one => one.hasAttribute("replace")), [false, false]);
+    assert.ok(invoices.classList.contains("tab"));
+});
+
+test("a click on a link with replace is the browser's where it is that of any link", () => {
+    navigate("/");
+    const places = historyOf();
+    const click = (anchor: Component<HTMLAnchorElement>, how: MouseEventInit = {}) => {
+        show(anchor);
+        const event = new window.MouseEvent("click", {bubbles: true, cancelable: true, button: 0, ...how});
+        anchor.el.dispatchEvent(event);
+        return event.defaultPrevented;
+    };
+    for (const how of [{ctrlKey: true}, {metaKey: true}, {shiftKey: true}, {altKey: true}, {button: 1}]) {
+        assert.equal(click(link("/a", {replace: true}, "a"), how), false);
+    }
+    assert.equal(click(link("/a", {replace: true, target: "_blank"}, "a")), false);
+    assert.equal(click(link("/a", {replace: true, onclick: event => event.preventDefault()}, "a")), true);
+    assert.deepEqual([currentPath.value, places.added, places.replaced], ["/", [], []]);
+    // Another address, as the document of the tests goes itself to one whose click is left to the browser
+    assert.equal(click(link("/b", {replace: true}, "b")), true);
+    places.end();
+    assert.deepEqual([currentPath.value, places.added, places.replaced], ["/b", [], ["/b"]]);
+});
+
 test("the focus stays where it is when only the query changes, or when the address is replaced", async () => {
     const field = h("input");
     show(field, nested(() => "Jane"));

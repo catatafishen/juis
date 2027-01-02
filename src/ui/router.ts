@@ -1,5 +1,5 @@
 import {batch, building, computed, misuse, once, type Reactive, read, signal, untracked} from "../core/signals.ts";
-import {type Child, Component, h, keptByCaller, type Props} from "./component.ts";
+import {type Child, Component, h, isProps, keptByCaller, type Props} from "./component.ts";
 
 /** The path the application shows, without the prefix it is served under. */
 export const currentPath = signal("/");
@@ -136,15 +136,25 @@ export function navigate(path: string, options: { replace?: boolean } = {}): voi
     }
 }
 
+/** What a link is given besides its children: all that an `a` is given, and what it does to the history. */
+export type LinkProps = Props<HTMLAnchorElement> & {
+    /** The address takes the place of the present one in the history, as with {@link navigate}: for the tabs of a page. */
+    readonly replace?: boolean;
+};
+
 /**
  * A link that changes the path without loading the page again. Modified clicks keep their browser meaning, and so do a
  * link with another `target` or a `download` and a click that a listener has prevented.
+ *
+ * With `{replace: true}` the user who goes back leaves the page, and does not go through each tab that was open. The
+ * focus and the scrolling are then as {@link navigate} has them with `replace`.
  */
-export function link(path: Reactive<string>, props: Props<HTMLAnchorElement>, ...children: Child[]): Component<HTMLAnchorElement>;
+export function link(path: Reactive<string>, props: LinkProps, ...children: Child[]): Component<HTMLAnchorElement>;
 export function link(path: Reactive<string>, ...children: Child[]): Component<HTMLAnchorElement>;
-export function link(path: Reactive<string>, ...content: (Props<HTMLAnchorElement> | Child)[]): Component<HTMLAnchorElement> {
+export function link(path: Reactive<string>, ...content: (LinkProps | Child)[]): Component<HTMLAnchorElement> {
     const target = () => read(path);
-    const anchor = (h<"a"> as (spec: "a", ...content: (Props<HTMLAnchorElement> | Child)[]) => Component<HTMLAnchorElement>)("a", ...content);
+    const {replace, ...props}: LinkProps = isProps(content[0]) ? content.shift() as LinkProps : {};
+    const anchor = h("a", props, ...content as Child[]);
     return anchor.set({
         href: () => basePath + target(),
         onclick: (event: MouseEvent) => {
@@ -152,7 +162,7 @@ export function link(path: Reactive<string>, ...content: (Props<HTMLAnchorElemen
                 || !["", "_self"].includes(anchor.el.getAttribute("target") ?? "");
             if (!isOfBrowser && event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
                 event.preventDefault();
-                navigate(untracked(target));
+                navigate(untracked(target), {replace});
             }
         },
     });

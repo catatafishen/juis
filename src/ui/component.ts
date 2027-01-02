@@ -662,7 +662,8 @@ export class Component<E extends HTMLElement = HTMLElement> extends Emitter {
 
 viewsAre(value => value instanceof Component);
 
-const isProps = (value: unknown): value is Props =>
+/** Whether the first thing that an element is given says what it is like, and is not its first child. */
+export const isProps = (value: unknown): value is Props =>
     typeof value === "object" && value !== null && !(value instanceof Component) && !(value instanceof Node);
 
 /** Creates an element: `h("button.button", {type: "button", onclick}, "Save")`. */

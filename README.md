@@ -919,12 +919,16 @@ export default function customer(context: RouteContext<"/customers/:id/*">): Rou
   starts anew with a new document: the keyboard goes on from there, and a screen reader says where it is. Of nested
   views it is the innermost that was not shown before. It waits for a module and for a title that is not known yet.
   Where the address names an element, as `/settings#storage`, the focus goes to that one.
-  It stays where it is on the first page, when only the query changes, after `navigate(path, {replace: true})`, and
-  when the view or the user has moved it. The heading is focused by the program, so a stylesheet may leave out its
-  outline (`h1:focus { outline: none }`).
+  It stays where it is on the first page, when only the query changes, after a link or a `navigate` with
+  `{replace: true}`, and when the view or the user has moved it. The heading is focused by the program, so a
+  stylesheet may leave out its outline (`h1:focus { outline: none }`).
 - **The page is scrolled to its top** by `navigate` and by a link. With `replace` that is only for another path, as when
   what was shown has been deleted: where only the query changes, as with a search that follows what is typed, the page
   stays where it is.
+- **Each address that is gone to gets a place in the history**, so that the user can go back to the one before. With
+  `{replace: true}` it takes the place of the present one. `link("/bills/7/notes", {replace: true}, "Notes")` is for the
+  tabs of a page: going back leaves the page, and not only the tab. `navigate(path, {replace: true})` is for an address
+  that leads on to another, and for one that follows what the user types.
 - **An address may name an element**: `link("/settings#storage", "Storage")` shows the page from the element with that
   `id`, also when its module has to be fetched first. Where the element comes with data, the view says when all of it
   is there: `{title: "Settings", content, isReady: () => !query.loading.value}`. Only that element waits for it. To an
