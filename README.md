@@ -135,7 +135,7 @@ JuiS 2 is a beta: [what stays and what may still change](DESIGN-STATUS.md#what-t
 [release](https://github.com/catatafishen/juis/releases) by its address:
 
 ```sh
-npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-beta.0/juis-2.0.0-beta.0.tgz
+npm install https://github.com/catatafishen/juis/releases/download/v2.0.0-beta.1/juis-2.0.0-beta.1.tgz
 ```
 
 npm 12 fetches from an address outside the registry only where a project asks for it: put `allow-remote=root` in
