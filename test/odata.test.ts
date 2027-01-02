@@ -1,7 +1,7 @@
 import {beforeEach, test} from "node:test";
 import assert from "node:assert/strict";
 import {
-    asc, connect, count, desc, type Entity, eq, every, type Filter, ge, idIn, inMonth, isIn, isNull, type Json, like, lt, Model, ne,
+    any, asc, connect, contains, countDistinct, desc, type Entity, eq, every, type Filter, ge, idIn, inMonth, isIn, isNull, type Json, lt, Model, ne,
     notNull, onDay, onLoadFailure, type Ref, some, sum,
 } from "juis/data";
 import {filterOf, odata, ODataError, type ODataOptions, type ODataRequest} from "juis/adapters/odata";
@@ -70,8 +70,8 @@ test("conditions are written as OData has them", () => {
     assert.equal(written(ge(date, new Date(2026, 11, 30))), "date ge 2026-12-30");
     assert.equal(written(lt(sentAt, new Date(0))), "sentAt lt 1970-01-01T00:00:00.000Z");
     assert.equal(written(eq(customer, Customer.ingest("a'b"))), "customer/id eq 'a''b'");
-    assert.equal(written(like(Bill.fieldAt("customer.name"), "Ad")), "contains(tolower(customer/name),'ad')");
-    assert.equal(written(like(number, 12)), "contains(cast(number,Edm.String),'12')");
+    assert.equal(written(contains(Bill.fieldAt("customer.name"), "Ad")), "contains(tolower(customer/name),'ad')");
+    assert.equal(written(contains(number, 12)), "contains(cast(number,Edm.String),'12')");
     assert.equal(written(inMonth(date, 3)), "month(date) eq 3");
     assert.equal(written(onDay(date, 4)), "day(date) eq 4");
     // OData would have the bills without a note among those with another one
@@ -86,6 +86,12 @@ test("conditions are written as OData has them", () => {
     assert.equal(written(eq(Bill.fieldAt("items.price"), 8)), "items/any(x0:x0/price eq 8)");
     assert.equal(written(isIn(Bill.fieldAt("items.product"), ["p"])), "items/any(x0:x0/product/id in ('p'))");
     assert.equal(written(eq(payers, Customer.ingest("p"))), "payers/any(x0:x0/id eq 'p')");
+    // One of them fits all of it, and not two of them together
+    const {text, price, product} = Item.fields;
+    assert.equal(written(every(any(items, every(eq(text, "a"), some(ge(price, 3), isNull(product)))), eq(paid, true))),
+        "items/any(x0:x0/text eq 'a' and (x0/price ge 3 or x0/product/id eq null)) and paid eq true");
+    assert.equal(written(any(items, eq(Item.fieldAt("product.name"), "b"))), "items/any(x0:x0/product/name eq 'b')");
+    assert.throws(() => written(eq(Bill.findField("items.0.price", "number")!, 8)), /no way to ask for items\.0\.price/);
     assert.equal(written(isNull(items)), "not items/any()");
     assert.equal(written(notNull(items)), "items/any()");
 });
@@ -129,7 +135,7 @@ test("a server that gives fewer rows than were asked for is asked for the next o
 
 test("sums and numbers of different values are asked for at once, over the same rows", async () => {
     answers = [{"@count": 2, "value": []}, {value: [{a0: null, a1: 3}]}];
-    const aggregates = [sum(Bill.fields.number), count(Bill.fieldAt("customer.id"))];
+    const aggregates = [sum(Bill.fields.number), countDistinct(Bill.fieldAt("customer.id"))];
     const page = await Bill.list({filter: eq(Bill.fields.paid, true), aggregates});
     assert.equal(lines()[1], "GET /api/Bills?$apply=filter(paid eq true)/aggregate(number with sum as a0,customer/id with countdistinct as a1)");
     assert.deepEqual(aggregates.map(one => page.aggregates.get(one)), [0, 3]);
@@ -199,7 +205,10 @@ test("a list is changed as the service takes it, which has to be said", async ()
     assert.equal(asked.length, 1);
 
     Object.assign(adapter, adapterOf({lists: "whole"}));
-    const other = Bill.ingest({...row, id: 50, items: [{id: 51, text: "One"}, {id: 52, text: "Two"}, {id: 53, text: "Three"}]});
+    const other = Bill.ingest({
+        ...row, id: 50, date: null, sentAt: null, paid: false, note: null, customer: null, scan: null,
+        items: [[51, "One"], [52, "Two"], [53, "Three"]].map(([id, text]) => ({id: id!, text: text!, price: null, product: null})),
+    });
     change(other);
     answers = [{id: 50}];
     await other.save();
@@ -257,7 +266,7 @@ test("a server that gives ids in place is not asked for more, and an option that
     assert.deepEqual(lines(), ["GET /api/Bills(1)"]);
     assert.equal(asked[0]!.init.headers.Authorization, "Bearer x");
     assert.ok(!("Other" in asked[0]!.init.headers));
-    await assert.rejects(Bill.list({headers: {x: 1}}), /does nothing with headers/);
+    await assert.rejects(Bill.list({headers: {x: 1}} as object), /does nothing with headers/);
     answers = [[{id: 1}]];
     await assert.rejects(Bill.list(), /answered without a list in "value"/);
     answers = [{value: []}];

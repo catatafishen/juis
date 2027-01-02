@@ -14,6 +14,12 @@ export interface FieldInfo {
      * asks whether one of them fits. Left out where there is one value.
      */
     readonly manyAt?: readonly string[];
+    /**
+     * Where the path takes one of many, by its place or by a name that the application has given a meaning with `pickInPaths`:
+     * `["items.0"]` for `items.0.price`. It comes from the settings of an application. A server that does not know such a path
+     * is not to be asked with it.
+     */
+    readonly pickedAt?: readonly string[];
 }
 
 /** A field of a model itself, which may refer to entities of a model. */
@@ -102,7 +108,12 @@ export type Condition =
     /** A date in that month of any year, where January is 1. */
     | { readonly kind: "month"; readonly field: FieldInfo; readonly value: number }
     /** A date on that day of any month. */
-    | { readonly kind: "day"; readonly field: FieldInfo; readonly value: number };
+    | { readonly kind: "day"; readonly field: FieldInfo; readonly value: number }
+    /**
+     * One of the many that the field has fits all of `of`, whose fields are those of that one: `price` and not `items.price`.
+     * Two comparisons of `items.price` and `items.text` in an `every` may be fitted by two of them.
+     */
+    | { readonly kind: "any"; readonly field: FieldInfo; readonly of: Condition };
 
 export interface ListRequest {
     /** Left out for every row. */
@@ -118,10 +129,10 @@ export interface ListRequest {
     /** Left out for as many as the server gives at once. An answer may have fewer than that: the rest is asked for then. */
     readonly maxRows?: number;
     /**
-     * Worked out from every row that the filter and the search leave, whichever rows are asked for. `count` is how many
-     * different values the field has among them.
+     * Worked out from every row that the filter and the search leave, whichever rows are asked for. `countDistinct` is how
+     * many different values the field has among them.
      */
-    readonly aggregates: readonly { readonly kind: "sum" | "count"; readonly field: FieldInfo }[];
+    readonly aggregates: readonly { readonly kind: "sum" | "countDistinct"; readonly field: FieldInfo }[];
     /** What the application added to {@link ListExtras}. */
     readonly extras: ListExtras;
 }
@@ -163,6 +174,9 @@ export interface Adapter {
      * out what it did not send: the field stays as it is. With the wrong one, a value that was cleared on the server
      * would still be shown, or one that is there would not. It holds for the row and what it owns, not for a row in the
      * place of a reference, of which often only some fields are given.
+     *
+     * JuiS remembers which fields have not come, and asks `get` for the entity when one of them is read. So a list may
+     * leave out what only the page of an entity shows.
      */
     readonly absentFields: "empty" | "unsent";
 
@@ -171,7 +185,8 @@ export interface Adapter {
 
     /**
      * The entities with the ids, of which there is at least one and none is there twice. They come in any order, and
-     * one that does not exist is left out: that is no error.
+     * one that does not exist is left out: that is no error. A row has all that the server has of it, so a field that is
+     * missing in it has no value and is not asked for again.
      */
     get(model: ModelInfo, ids: readonly EntityId[]): Promise<readonly Row[]>;
 
@@ -184,18 +199,19 @@ export interface Adapter {
     /**
      * Changes what is in `changes` and nothing else, and gives the entity as the server has it afterwards. Of a list, it
      * has what was done to it, as {@link ListChanges}. Of the only one of its kind that it owns, it has the id with the
-     * changes, an object without an id for a new one, the id alone for another one that is there already, or null. Of a merged JSON field, only the keys that changed are there. It is empty when
-     * the application saves for the sake of the extras.
+     * changes, an object without an id for a new one, the id alone for another one that is there already, or null. Of a merged
+     * JSON field it has a JSON Merge Patch (RFC 7396): the keys that changed, at any depth, with null for one that was taken
+     * away. It is empty when the application saves for the sake of the extras.
      *
      * The new ones in a list are known again in the answer by their order: by rising id where ids are numbers, and
      * otherwise as they are listed. Where the answer has one that somebody else added too, they are known by their values.
      *
-     * `whole` gives all of the entity as it is to be, for a server that puts one in the place of another, or that takes a
-     * list only as a whole, as JSON Merge Patch does: each field that is known, with what this save changes in it, and
-     * everything that it owns as an object with all of its fields. What is changed and not in this save is not in it. What
-     * others added to a list in the meantime is not in it either, and such a server then deletes it.
+     * `await whole()` gives all of the entity as it is to be, for a server that puts one in the place of another, or that takes
+     * a list only as a whole, as JSON Merge Patch does: each field, with what this save changes in it, and everything that it
+     * owns as an object with all of its fields. What is not here of it is fetched before. What is changed and not in this save
+     * is not in it. What others added to a list in the meantime is not in it either, and such a server then deletes it.
      */
-    change?(model: ModelInfo, id: EntityId, changes: JsonObject, extras: SaveExtras, whole: () => JsonObject): Promise<Row>;
+    change?(model: ModelInfo, id: EntityId, changes: JsonObject, extras: SaveExtras, whole: () => Promise<JsonObject>): Promise<Row>;
 
     /** Done when the entity is gone, also if it was gone already. */
     delete?(model: ModelInfo, id: EntityId): Promise<void>;
@@ -335,7 +351,7 @@ export const server = {
         return checkedRow("create", model, await untracked(() => operation("create", model)(model, values, extras)));
     },
 
-    async change(model: ModelInfo, id: EntityId, changes: JsonObject, extras: SaveExtras, whole: () => JsonObject): Promise<Row> {
+    async change(model: ModelInfo, id: EntityId, changes: JsonObject, extras: SaveExtras, whole: () => Promise<JsonObject>): Promise<Row> {
         return checkedId("change", model, id, await untracked(() => operation("change", model)(model, id, changes, extras, whole)));
     },
 

@@ -71,64 +71,87 @@ function literal(value: ConditionValue, {kind}: FieldInfo): string {
     return typeof value === "string" && kind !== "date" && kind !== "timestamp" ? quoted(value) : String(value);
 }
 
+/** What a condition is on: the entity itself, or inside an `any` one that it has, as `x0/`, and how many of those are open. */
+interface Of {
+    readonly start: string;
+    readonly depth: number;
+}
+
+const ENTITY: Of = {start: "", depth: 0};
+
+/** OData has no words for a path that takes one of many by its place or its name. */
+function refusePicked({name, pickedAt}: FieldInfo): void {
+    if (pickedAt) {
+        throw new Error(`OData has no way to ask for ${name}, which is about one of many`);
+    }
+}
+
 /**
- * A condition on the value of a field. Where the path goes through something that there are many of, it is that one
- * of them fits: `items/any(x0:x0/price gt 8)`.
+ * A condition on what a path ends at. Where it goes through something that there are many of, it is that one of them fits:
+ * `items/any(x0:x0/price gt 8)`.
  */
-function onValue(field: FieldInfo, conditionOf: (path: string) => string): string {
-    let [opened, start, rest] = ["", "", field.name];
+function within(field: FieldInfo, of: Of, conditionOf: (path: string, of: Of) => string): string {
+    refusePicked(field);
+    let [opened, start, rest] = ["", of.start, field.name];
     const many = field.manyAt ?? [];
     many.forEach((path, index) => {
         const taken = path.length - (field.name.length - rest.length);
-        opened += `${start}${slashed(rest.slice(0, taken))}/any(x${index}:`;
+        opened += `${start}${slashed(rest.slice(0, taken))}/any(x${of.depth + index}:`;
         rest = rest.slice(taken + 1);
-        start = `x${index}/`;
+        start = `x${of.depth + index}/`;
     });
-    // Whether there is a reference is whether what it refers to has an id
-    const end = field.kind === "relation" ? [...rest ? [rest] : [], "id"].join(".") : rest;
-    return opened + conditionOf(start + slashed(end)) + ")".repeat(many.length);
+    return opened + conditionOf(start + slashed(rest), {start, depth: of.depth + many.length}) + ")".repeat(many.length);
 }
 
-function onlyOne(field: FieldInfo, what: string): string {
+/** As {@link within}, on a value: whether there is a reference is whether what it refers to has an id. */
+const onValue = (field: FieldInfo, of: Of, conditionOf: (path: string) => string): string =>
+    within(field, of, path => conditionOf(field.kind !== "relation" ? path : path.endsWith("/") ? `${path}id` : `${path}/id`));
+
+function onlyOne(field: FieldInfo, what: string, of = ENTITY): string {
     if (field.manyAt) {
         throw new Error(`OData has no ${what} ${field.name}, as an entity has many of it`);
     }
-    return slashed(field.name);
+    refusePicked(field);
+    return of.start + slashed(field.name);
 }
 
 const OPERATORS = {"=": "eq", "!=": "ne", "<": "lt", "<=": "le", ">": "gt", ">=": "ge"} as const;
 
 /** A condition as OData has it in `$filter`: `paid eq false and customer/id eq 7`. */
-export function filterOf(condition: Condition, version: ODataOptions["version"]): string {
-    const within = (one: Condition): string =>
-        one.kind === "every" || one.kind === "some" ? `(${filterOf(one, version)})` : filterOf(one, version);
+export const filterOf = (condition: Condition, version: ODataOptions["version"]): string => written(condition, version, ENTITY);
+
+function written(condition: Condition, version: ODataOptions["version"], of: Of): string {
+    const part = (one: Condition): string =>
+        one.kind === "every" || one.kind === "some" ? `(${written(one, version, of)})` : written(one, version, of);
     switch (condition.kind) {
         case "every":
-            return condition.of.map(within).join(" and ");
+            return condition.of.map(part).join(" and ");
         case "some":
-            return condition.of.map(within).join(" or ");
+            return condition.of.map(part).join(" or ");
+        case "any":
+            return within(condition.field, of, (_path, one) => written(condition.of, version, one));
         case "compare": {
             const {field, operator, value} = condition;
             if (value === null && field.manyAt?.at(-1) === field.name) {
                 if (field.manyAt.length > 1) {
                     throw new Error(`Whether there are any ${field.name} cannot be asked through what there are many of`);
                 }
-                return `${operator === "=" ? "not " : ""}${slashed(field.name)}/any()`;
+                return `${operator === "=" ? "not " : ""}${of.start}${slashed(field.name)}/any()`;
             }
-            return onValue(field, path => {
+            return onValue(field, of, path => {
                 const compared = `${path} ${OPERATORS[operator]} ${literal(value, field)}`;
                 // To OData no value is another one than 5, and to JuiS it is none at all
                 return operator === "!=" && value !== null ? `(${compared} and ${path} ne null)` : compared;
             });
         }
         case "compareFields": {
-            const [one, other] = [condition.field, condition.other].map(field => onlyOne(field, "comparison with"));
+            const [one, other] = [condition.field, condition.other].map(field => onlyOne(field, "comparison with", of));
             return `(${one} ${OPERATORS[condition.operator]} ${other} and ${one} ne null and ${other} ne null)`;
         }
         case "in": {
             const {field, values} = condition;
             const some = values.filter(value => value !== null).map(value => literal(value, field));
-            return onValue(field, path => {
+            return onValue(field, of, path => {
                 const alternatives = version === "4.0" ? some.map(value => `${path} eq ${value}`)
                     : some.length > 0 ? [`${path} in (${some.join(",")})`] : [];
                 const all = [...alternatives, ...some.length < values.length ? [`${path} eq null`] : []];
@@ -138,11 +161,11 @@ export function filterOf(condition: Condition, version: ODataOptions["version"])
         case "contains": {
             const {field, value} = condition;
             const text = quoted(String(value).toLowerCase());
-            return onValue(field, path => `contains(${field.kind === "number" ? `cast(${path},Edm.String)` : `tolower(${path})`},${text})`);
+            return onValue(field, of, path => `contains(${field.kind === "number" ? `cast(${path},Edm.String)` : `tolower(${path})`},${text})`);
         }
         case "month":
         case "day":
-            return onValue(condition.field, path => `${condition.kind}(${path}) eq ${condition.value}`);
+            return onValue(condition.field, of, path => `${condition.kind}(${path}) eq ${condition.value}`);
     }
 }
 
@@ -323,10 +346,10 @@ export function odata({
     }
 
     /**
-     * The values as OData has them in a body, where an entity that is there already is told by its address. They are
-     * changes where `whole` is given, which has all of the entity.
+     * The values as OData has them in a body, where an entity that is there already is told by its address. They are changes
+     * where `saved` is given. It has all of the entity as it is to be for a service that takes lists as a whole.
      */
-    function bodyOf(model: ModelInfo, values: JsonObject, whole?: () => JsonObject): JsonObject {
+    function bodyOf(model: ModelInfo, values: JsonObject, saved?: { readonly whole?: JsonObject | undefined }): JsonObject {
         const references = new Map(referencesOf(model));
         return Object.fromEntries(Object.entries(values).map(([name, value]) => {
             const reference = references.get(name);
@@ -334,16 +357,16 @@ export function odata({
                 return [name, value];
             }
             const {to, owned, many} = reference;
-            if (version === "4.0" && whole && (owned || many)) {
+            if (version === "4.0" && saved && (owned || many)) {
                 throw new Error(`OData 4.0 cannot change ${model.name}.${name} together with the entity, which 4.01 can. `
                     + "Put a change of your own in place of the one of the adapter.");
             }
-            if (many && whole) {
-                return listOf(model, name, reference, value as ListChanges, () => whole()[name] as Json[]);
+            if (many && saved) {
+                return listOf(model, name, reference, value as ListChanges, saved.whole?.[name] as Json[] | undefined);
             }
             if (owned) {
                 const child = (one: Json) => !isObject(one) ? {id: one}
-                    : bodyOf(to, one, whole && "id" in one ? () => whole()[name] as JsonObject : undefined);
+                    : bodyOf(to, one, saved && "id" in one ? {whole: saved.whole?.[name] as JsonObject | undefined} : undefined);
                 return [name, Array.isArray(value) ? value.map(child) : value === null ? null : child(value)];
             }
             const address = (id: Json) => keyed(to, id as EntityId);
@@ -356,17 +379,17 @@ export function odata({
 
     /** What was done to a list, under the name that OData has for it. */
     function listOf(model: ModelInfo, name: string, {to, owned}: Reference, {added, changed, removed, order}: ListChanges,
-                    whole: () => Json[]): [string, Json] {
+                    whole: Json[] | undefined): [string, Json] {
         const path = `${model.name}.${name}`;
         const told = (id: EntityId): JsonObject => owned ? {id} : {"@id": keyed(to, id)};
         const changes = new Map(changed.map(row => [row.id, row]));
-        if (lists === "whole") {
-            return [name, whole().map(one => {
+        if (whole) {
+            return [name, whole.map(one => {
                 if (isObject(one) && !("id" in one)) {
                     return bodyOf(to, one);
                 }
                 const id = (isObject(one) ? one.id : one) as EntityId;
-                return changes.has(id) ? bodyOf(to, changes.get(id)!, () => one as JsonObject) : told(id);
+                return changes.has(id) ? bodyOf(to, changes.get(id)!, {whole: one as JsonObject}) : told(id);
             })];
         }
         if (lists !== "delta") {
@@ -380,7 +403,7 @@ export function odata({
         return [`${name}@delta`, [
             ...removed.map(id => ({"@removed": {reason: owned ? "deleted" : "changed"}, ...told(id)})),
             ...added.filter(one => isObject(one) || !changes.has(one)).map(one => isObject(one) ? bodyOf(to, one) : told(one)),
-            ...changed.map(row => bodyOf(to, row, () => whole().find(one => isObject(one) && one.id === row.id) as JsonObject)),
+            ...changed.map(row => bodyOf(to, row, {})),
         ]];
     }
 
@@ -448,7 +471,9 @@ export function odata({
 
         async change(model, id, changes, extras, whole) {
             refuseOthers(extras);
-            const response = await ask("PATCH", addressOf(keyed(model, id), writeOptions(model)), bodyOf(model, changes, whole));
+            const hasLists = lists === "whole" && referencesOf(model).some(([name, {many, owned}]) => (many || owned) && name in changes);
+            const body = bodyOf(model, changes, {whole: hasLists ? await whole() : undefined});
+            const response = await ask("PATCH", addressOf(keyed(model, id), writeOptions(model)), body);
             const text = await response.text();
             const row = text === "" ? {id} : rowOf(model, JSON.parse(text) as JsonObject, inPlace);
             return text === "" || !isWhole(model) ? readBack(model, row) : row;

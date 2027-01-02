@@ -7,7 +7,7 @@ import {
     Component, each, h, isAt, keyed, lazyRoute, link, route, type RouteContext, type RoutedView, router, startRouting,
 } from "../../src/ui.ts";
 import {
-    type Adapter, asc, connect, type Entity, eq, every, ge, type JsonObject, type ListChanges, loadAndRead, Model, onLoadFailure, Query, readOnly, type ReadOnlyEntity, ReadOnlyModel, type Ref,
+    any, type Adapter, asc, connect, type Entity, eq, every, ge, gt, type JsonObject, type ListChanges, loadAndRead, Model, onLoadFailure, Query, readOnly, type ReadOnlyEntity, ReadOnlyModel, type Ref,
     type Row, setOnCreate,
 } from "../../src/data.ts";
 import {odata} from "../../src/adapters/odata.ts";
@@ -108,7 +108,7 @@ connect(adapter);
 connect({
     ...adapter,
     async change(model, id, changes, _extras, whole) {
-        const all = whole();
+        const all = await whole();
         const lists = model.fields.filter(({name, reference}) => reference?.many && name in changes);
         const body = {...changes, ...Object.fromEntries(lists.map(({name}) => [name, all[name]!]))};
         return send<Row>("PATCH", `${model.path}/${id}`, body);
@@ -124,10 +124,10 @@ connect(odata({url: "/api", version: "4.01", headers: () => ({Authorization: `Be
 connect({...odata({url: "/api", version: "4.0"}), upload: undefined});
 
 const t = lexicon({
-    en_US: {save: "Save", bills: {title: "Unpaid bills", count: "${count|numberFormat} bills"}},
-    sv_FI: {save: "Spara", bills: {title: "Obetalda fakturor", count: "${count|numberFormat} fakturor"}},
+    en: {save: "Save", bills: {title: "Unpaid bills", count: "${count|numberFormat} bills"}},
+    sv: {save: "Spara", bills: {title: "Obetalda fakturor", count: "${count|numberFormat} fakturor"}},
 });
-language.value = "sv_FI";
+language.value = "sv-FI";
 export const heading = h("h1", () => t("bills.title"));
 
 function unpaidBills(since: Date): Component {
@@ -168,10 +168,10 @@ const pay = new Action(async (bill: Bill) => {
 const payButton = (bill: Bill) =>
     h("button", {type: "button", disabled: () => pay.busy.value, onclick: () => pay.run(bill)}, "Mark as paid");
 
-present(Contact, {texts: {en_US: {name: {label: "Name"}}}});
+present(Contact, {texts: {en: {name: {label: "Name"}}}});
 present(Bill, {
     texts: {
-        en_US: {number: {label: "Number"}, date: {label: "Date"}, paid: {label: "Paid"}, contact: {label: "Customer"}},
+        en: {number: {label: "Number"}, date: {label: "Date"}, paid: {label: "Paid"}, contact: {label: "Customer"}},
     },
     title: bill => `Bill ${bill.number}`,
     editable: bill => !bill.paid,
@@ -309,3 +309,19 @@ export async function printed(contact: Contact): Promise<void> {
 const shown = (error: unknown) => console.error(error);
 export const threeCopies = (job: PrintJob) =>
     h("button", {type: "button", onclick: () => job.saveChange(it => it.copies = 3).catch(shown)}, "Three copies");
+
+interface Line extends Entity {
+    product: Ref<Contact> | null;
+    quantity: number | null;
+}
+
+interface Order extends Entity {
+    lines: Line[];
+}
+
+const Line = new Model<Line>("Line", "", {product: {to: "Contact"}, quantity: "number"});
+const Order = new Model<Order>("Order", "orders", {lines: {to: "Line", many: true, owned: true}});
+export const withMuch = (coffee: Contact) =>
+    any(Order.fields.lines, every(eq(Line.fields.product, coffee), gt(Line.fields.quantity, 10)));
+Model.changed([{model: "Bill", id: 7}, "ExchangeRate"]);
+route("/articles/:id", ({params}) => ({title: params.id, content: h("p")}), {keep: false});

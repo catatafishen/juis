@@ -304,6 +304,10 @@ else it sends, see [below](#everything-the-server-sends-is-a-model).
   fetched in one request. `loadAndRead` runs its function again until nothing more is fetched, so the function
   should only read. In a chain as `bill.contact?.loaded?.name`, the first `?.` is for a bill without a contact and
   the second for a contact that is not here yet.
+- **A list may leave out what is long**, as the text of an article. A field that the server has not sent is not taken for
+  an empty one: where the reader runs again, the entity is fetched and the value shows when it is here, for all the rows
+  of a list in one request. In code that runs once, `await article.loadIfNeeded()` comes before it, and reading the field
+  without that is an error.
 - **Changes are local until saved.** Assigning to a field changes the entity for every view at once;
   `entity.save()` sends what changed, `entity.save({only: [Bill.fields.paid]})` sends only those fields, and
   `entity.revert()` drops what is not saved.
@@ -327,7 +331,8 @@ async function billed(contact: Contact): Promise<void> {
 - The saves and deletes of one entity, and of what it owns, reach the server one after another in the order they
   were asked for. A second `save()` while the first is on its way sends what was changed in the meantime, and a
   new entity is not created twice.
-- An entity that was deleted is not saved again: `save()` fails. A new entity that was never saved is dropped by
+- An entity that was deleted here, or that the server no longer had when it was asked for it, has `isDeleted`, which a view
+  can follow. It is not saved again: `save()` fails. A new entity that was never saved is dropped by
   not saving it, and `delete()` on it fails, as the server has nothing to delete.
 - `save()` gives a promise that fails when the server refuses. The caller handles it, or hands the save to an
   `Action`.
@@ -349,6 +354,14 @@ function unpaidBills(since: Date): Component {
         h("li", () => `${bill.number}: ${bill.contact?.loaded?.name ?? "…"}`)));
     return list;
 }
+```
+
+The filters are `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `isNull`, `notNull`, `isIn`, `idIn`, `contains`, `inMonth` and `onDay`,
+put together with `every` and `some`. At a path through what there are many of, one of them has to fit. Where one and the
+same has to fit more than one thing, that is `any`:
+
+```ts
+any(Order.fields.lines, every(eq(Line.fields.product, coffee), gt(Line.fields.quantity, 10)))
 ```
 
 `loadMore()` adds the rows after those, as many as `maxRows`, and `hasMore` says whether there are any. What was loaded
@@ -389,7 +402,8 @@ h("button", {type: "button", disabled: () => pay.busy.value, onclick: () => pay.
 ### When others change the same entity
 
 - **What they saved in other fields stays.** A save sends the fields that were changed here and no others, and the answer
-  brings what the others have saved. Of a `{json: "merged"}` field the same holds for each of its keys.
+  brings what the others have saved. Of a `{json: "merged"}` field the same holds for each of its keys, at any depth. A
+  save sends those as a [JSON Merge Patch](https://www.rfc-editor.org/rfc/rfc7396), in which null takes a key away.
 - **What is not saved here stays too.** New values from the server show at once, except in the fields that are changed
   here and not saved.
 - **What they did to a list stays**, of what the entity owns and of what it refers to. A save says [what was added, changed
@@ -500,14 +514,15 @@ What no model has written is said with `Model.changed`: what a push or a poll te
 own has done. It is given the names of what has changed on the server, and not of what is worked out from that:
 
 ```ts
-Model.changed(["Bill", "ExchangeRate"]);
+Model.changed([{model: "Bill", id: 7}, "ExchangeRate"]);
 Model.changed("everything"); // when it cannot be known what has
 ```
 
 Lists that are shown and entities that are followed are fetched again, also those of models that are based on the named
 ones, and in the entities that come back only the fields with another value run anything. What is not shown is fetched
-when it is shown again. An entity that is only reached through a reference and is in no list and not followed is left
-as it is.
+when it is shown again. An entity that is only reached through a reference, and is in no list and not followed, is fetched
+again when its id is given. So give the ids where the server tells them. They go together in one request, and what is not
+here is not asked for.
 
 What has no identity goes past JuiS, through the requests of the application, as signing in, or an answer to one question
 that nobody else will ask: a price for what is typed in a form.
@@ -603,9 +618,7 @@ connect(adapter); // once, before anything is shown
 ```
 
 `send` is a function of the application. An adapter for a server that speaks a standard is ready made, see
-[OData](#a-server-that-speaks-odata). For a server with a format of its own, the package has a whole adapter to copy and
-change in [examples/rest](examples/rest): a resource for each model, lists that are narrowed by headers, files, and the
-commands beside it. It is an example and cannot be imported.
+[OData](#a-server-that-speaks-odata). For a server that is yours to write, there is [one to copy](#a-server-of-your-own).
 
 | Operation                             | What is asked of it                                                              |
 |---------------------------------------|----------------------------------------------------------------------------------|
@@ -626,9 +639,11 @@ commands beside it. It is an example and cannot be imported.
   An entity that is here is shown as it is known, and JuiS asks `get` for the others. Give the id as it is: `{id}` is a row,
   whose other fields are missing. `get` itself always gives rows.
 - **`absentFields`** says what it means that a row lacks a field: `"empty"` if the server leaves out what has no value, or
-  `"unsent"` if it writes null for that. There is no default, as the wrong one shows values that are gone.
-- **`whole()`** gives all that is known of the entity with this save in it, and all that it owns in full, for a server that
-  replaces: a `PUT`, or a [list in a JSON Merge Patch](#a-change-of-a-list).
+  `"unsent"` if it writes null for that. There is no default, as the wrong one shows values that are gone. With
+  `"unsent"`, a list may leave out what only the page of an entity shows: JuiS asks `get` for it when it is read. So `get`
+  gives all that the server has.
+- **`await whole()`** gives all of the entity with this save in it, and all that it owns in full, for a server that
+  replaces: a `PUT`, or a [list in a JSON Merge Patch](#a-change-of-a-list). What is not here of it is fetched first.
 - **What ends in a `?` is for writing.** An application that only reads leaves it out.
 - **`afterWrite()`** takes the place of what JuiS works out by itself after a write, from `basedOn` and `affectsListsOf`. A
   server that tells in its answer which models have changed is right more often: keep that when the answer comes, and
@@ -638,7 +653,8 @@ commands beside it. It is an example and cannot be imported.
   reference as an id or a whole row, no value as `null`. An adapter whose server writes them in another way converts them
   by the `kind` of the field.
 - **The filter is a tree** of `{kind: "every", of: […]}`, `{kind: "compare", field, operator, value}` and so on, see the
-  type `Condition`. It is not there when every row is asked for, and a list of no rows is not asked for at all.
+  type `Condition`. It is not there when every row is asked for, and a list of no rows is not asked for at all. In
+  `{kind: "any", field, of}` the fields of the condition `of` are those of one of the many that `field` has.
 - **What an entity owns is in `changes`** as its id with its changes, or as an object without an id when it is new. Of a
   list there is [what was done to it](#a-change-of-a-list).
 - **What fails is thrown** as an `Error` with a message that can be shown. Trying again is up to the adapter, and what
@@ -682,7 +698,7 @@ then lost:
 
 ```ts
 async change(model, id, changes, _extras, whole) {
-    const all = whole();
+    const all = await whole();
     const lists = model.fields.filter(({name, reference}) => reference?.many && name in changes);
     const body = {...changes, ...Object.fromEntries(lists.map(({name}) => [name, all[name]!]))};
     return send<Row>("PATCH", `${model.path}/${id}`, body);
@@ -711,6 +727,39 @@ new Query(Bill, () => ({maxRows: 50, query: {period: "2026"}}), list);
 await bill.save({reason: "Wrong amount"});
 ```
 
+#### A server of your own
+
+[examples/rest](examples/rest) has an adapter and a server for it, to copy and change: they cannot be imported. What they say
+to each other is plain HTTP and JSON, in [protocol.ts](examples/rest/protocol.ts). The server has its rows in memory, and is
+there to be read by who writes the real one, in any language.
+
+- **What is searched for is in a header, and not in the address.** An address is written to the logs of servers and proxies
+  and to the history of the browser. So a list is `GET /api/bills` with the header `List-Query`:
+
+  ```http
+  GET /api/bills HTTP/1.1
+  List-Query: "{\"where\":[\"and\",[\"=\",\"paid\",false],[\">=\",\"date\",\"2026-01-01\"]],\"sort\":[\"date\"],\"limit\":50}"
+  If-None-Match: "q9Xo…"
+  ```
+
+  The value is a String of [RFC 9651](https://www.rfc-editor.org/rfc/rfc9651), the standard for structured headers, with
+  JSON in it that is written in ASCII. Such a String is a JSON string as well, so either side reads it with two calls of
+  its JSON parser. Any letter, emoji or quote comes out as it was.
+- **What is too long for a header is the content of a `QUERY`**, the method that
+  [RFC 10008](https://www.rfc-editor.org/rfc/rfc10008) adds to HTTP for a question with a content. It is new, so see to it
+  that what is between the browser and the server lets it through, or send a `POST` to an address of its own there.
+- **A list that is as it was is not sent again.** The server gives each answer an `ETag`, and answers `304` when nothing is
+  another. The adapter keeps the last lists in memory. Nothing is written to the disk of the user: `Cache-Control` is
+  `no-store`.
+- **A list leaves out long fields**, and a page that shows one of them has it fetched, for many rows in one request.
+- **The server checks all that comes in** against the columns that it has declared, also in a filter and in what a user
+  sets, and limits how much one request can ask for.
+- **The form of another site cannot write**, as the content has to be `application/json`, which a browser lets no form send.
+- **An error** is a problem as [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) has it, and its `detail` is the message
+  of the error here. Only what reads is tried again when the network fails.
+
+Keep it on the origin of the page. From another one, the browser asks the server before such a request whether it may send it.
+
 #### A server that speaks OData
 
 [OData](https://www.odata.org) is the OASIS standard for REST that says how a list is filtered, sorted, counted and cut in
@@ -734,6 +783,8 @@ connect(odata({url: "/api", version: "4.01", headers: () => ({Authorization: `Be
   has to be a property `id` that is a number or a text.
 - **`keys: "segments"`** is for a server that has `Bills/7` in place of `Bills(7)`, and **`references: "in place"`** for one
   that gives the id of what is referred to without being asked to expand it.
+- **What is filtered by is in the address**, as the standard has it, and so in the logs of the server. Where that must not be,
+  take [the other one](#a-server-of-your-own).
 - **`send`** takes the place of `fetch`. The adapter does not try again after a network failure; an application that wants
   that does it there.
 - **`path` and `query`** are options of a list: a function of the server that gives a list, and query options of its own.
@@ -753,10 +804,10 @@ is given once and not by every screen.
 ```ts
 import {cellOf, labelOf, present} from "juis/present";
 
-present(Contact, {texts: {en_US: {name: {label: "Name"}}}});
+present(Contact, {texts: {en: {name: {label: "Name"}}}});
 present(Bill, {
     texts: {
-        en_US: {number: {label: "Number"}, date: {label: "Date"}, paid: {label: "Paid"}, contact: {label: "Customer"}},
+        en: {number: {label: "Number"}, date: {label: "Date"}, paid: {label: "Paid"}, contact: {label: "Customer"}},
     },
     title: bill => `Bill ${bill.number}`,
     editable: bill => !bill.paid,
@@ -771,6 +822,12 @@ it shows a value of each kind and what edits it. JuiS brings no cells or editors
 and the stylesheet of the application. A screen that shows a field differently from its model says so with
 `withView(field, {…})`.
 
+JuiS puts no words together, as how that is done depends on the language. Where a value cannot be saved, the model gives the
+whole sentence, and gets the label for it: `validate: (price, label) => price < 0 ? t("isNegative", {label}) : undefined`. A
+field at a path, as `bill.contact.name`, is labelled `Customer: Name` until the application says in `presentDefaults` what
+it is called, with `pathLabel: (reference, field) => …`. `textsOf(reference)` has all the texts that the model was presented
+with, so there may be one for that.
+
 Every model that is shown has to be presented, also one with nothing to say (`present(Unit, {})`), and every field
 that is shown under a label needs one. Both are misuse otherwise, since a forgotten import would look almost right.
 
@@ -780,18 +837,20 @@ that is shown under a label needs one. Both are misuse otherwise, since a forgot
 import {language, lexicon} from "juis/i18n";
 
 const t = lexicon({
-    en_US: {bills: {title: "Unpaid bills", count: "${count|numberFormat} bills"}},
-    sv_FI: {bills: {title: "Obetalda fakturor", count: "${count|numberFormat} fakturor"}},
+    en: {bills: {title: "Unpaid bills", count: "${count|numberFormat} bills"}},
+    sv: {bills: {title: "Obetalda fakturor", count: "${count|numberFormat} fakturor"}},
 });
 
 h("h1", () => t("bills.title"))
 h("p", () => t("bills.count", {count: query.total.value}))
-language.value = "sv_FI";
+language.value = "sv-FI";
 ```
 
 Phrase keys are typed, and only a phrase that every language has is a key. A text follows the language like any
-other value, so it is read in a function. A language that is missing gives the same language of another country,
-then English.
+other value, so it is read in a function.
+
+A language is written as browsers and `Intl` have it: `sv`, or `sv-FI` where the country matters. The texts that are shown
+for `sv-FI` are those of `sv-FI`, or else of `sv`, of the same language in another country, of English, or the first ones.
 
 ## Routing
 
@@ -873,6 +932,11 @@ export default function customer(context: RouteContext<"/customers/:id/*">): Rou
 - **Built once, then kept.** A view is built the first time its address is shown. When the user goes elsewhere it
   is taken out of the page and kept, with what was typed and opened in it, and shown again when the address comes
   back. Nothing is rebuilt and nothing is thrown away to save memory.
+- **Or made anew at each visit.** `route("/articles/:id", articlePage, {keep: false})` has the view end when the user goes
+  elsewhere, and builds it again the next time; `lazyRoute` takes the same. It is for a page that is to start afresh, as a
+  form for something new, and for one that there are thousands of. What is not saved of an entity is in the entity, so it
+  is there again. What was opened or typed elsewhere in the view is not. To fetch a page again that is otherwise left as it
+  was, use `{reloadOnReturn: true}`, see below.
 - **What counts as the same view.** One view is kept for each route and each part of the address the route
   matched: `/bills/7` and `/bills/8` are two views of `"/bills/:id"`, and `"/a"` and `"/a/*"` have a view each. A
   route that ends in `/*` has one view for everything under it, and its `rest()` says what follows. `rest()` only
@@ -903,8 +967,8 @@ export default function customer(context: RouteContext<"/customers/:id/*">): Rou
   | Something at leaving only, as closing a dialog                       | `component.onLeave(…)` |                               |
   | The end of what belongs to the component alone, as an observer of its element | `component.onDestroy(…)` |                    |
 
-  **`onDestroy` is not for leaving.** A routed view is kept, and ends only when its router does. What is undone there
-  stays behind on every page that the user goes to.
+  **`onDestroy` is not for leaving.** A routed view is kept, unless its route says otherwise, and ends only when its router
+  does. What is undone there stays behind on every page that the user goes to.
 - **Up to date when the user comes back.** A view that is shown again has what it had, unless something has been written
   here that it is based on. Where others change it meanwhile, ask for it to be fetched again:
 

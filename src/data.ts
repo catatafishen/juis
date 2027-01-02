@@ -7,17 +7,17 @@ export type {
 export * from "./data/extras.ts";
 export type {Json, JsonObject} from "./data/json.ts";
 export {
-    every, eq, Filter, ge, gt, idIn, inMonth, isIn, isInOrAny, isNull, le, like, lt, ne, notNull, onDay, some,
+    any, contains, every, eq, Filter, ge, gt, idIn, inMonth, isIn, isNull, le, lt, ne, notNull, onDay, some,
 } from "./data/filter.ts";
 export type {Operand} from "./data/filter.ts";
 export {
-    asc, count, desc, EntityObject, Field, loadAndRead, Model, onUnknownField, readOnly, ReadOnlyModel, readsUnsaved,
+    asc, countDistinct, desc, EntityObject, Field, loadAndRead, Model, onUnknownField, pickInPaths, readOnly, ReadOnlyModel, readsUnsaved,
     setOnCreate, sum,
 } from "./data/model.ts";
 export {onLoadFailure} from "./data/failures.ts";
 export type {Followed} from "./data/followed.ts";
 export type {
-    Aggregate, AnyEntity, BasedOn, Entity, EntityAction, EntityId, FieldKind, FieldName, FieldSpec,
+    Aggregate, AnyEntity, BasedOn, ChangedEntity, Entity, EntityAction, EntityId, FieldKind, FieldName, FieldSpec,
     IdOf, LimitedSpec, ListOptions, Order, Page, PathValue, ReadOnlyEntity, Ref, SaveOptions, Saving, ValueOfKind,
 } from "./data/model.ts";
 export {Query} from "./data/query.ts";

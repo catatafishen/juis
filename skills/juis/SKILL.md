@@ -72,6 +72,9 @@ sources under `node_modules/juis/src` are documented and are the reference.
 13. **What a row refers to is a `Ref`**, not a number that the view looks up.
 14. **An empty list is not yet "there is nothing"**: rows are empty before the server has answered too. Say that there is
     nothing only for `query.isAnswered.value && query.rows.value.length === 0`.
+    A field that a list or a reference left out is not empty either. In a function that follows it, just read it: JuiS has
+    the entity fetched. In code that runs once, `await entity.loadIfNeeded()` comes first, or the read throws. Do not ask
+    the field for null to find out whether the entity is there in full, and do not fetch each row of a list yourself.
 15. **Choose by how long it is needed**: a list that is shown is a `Query`, one entity that is shown is
     `Model.follow(() => id, owner)`, and `await Model.fetch(id)` is for code that runs once, as a click. Do not put the
     answer of `fetch` in a signal: it would not follow the id or the server.
@@ -81,7 +84,8 @@ sources under `node_modules/juis/src` are documented and are the reference.
     navigation: the router does both. Give each view an `h1`, which is what gets the focus. Do not scroll to a part of a
     page yourself: `link("/settings#storage", …)` does. Where that part comes with data, give the view
     `isReady: () => !query.loading.value`, which is waited for, and leave the title as it is. Not `isAnswered`, which
-    stays false when the fetch fails. To open what the part is in, or to mark it, read `currentHash.value`.
+    stays false when the fetch fails. A page that has to start afresh at each visit, or that there are thousands of, has
+    `{keep: false}` in its route. That is not for data that others change, which is `reloadOnReturn`. To open what the part is in, or to mark it, read `currentHash.value`.
 17. **One router for each view, and a nested one takes the context**: `router(routes, context)`. What is beside or
     outside of the router follows the address and never the view: `isAt("/bills/*")` for the current item of a menu,
     `pages.paramsOf("/customers/:id/*")?.id` for a parameter, `context.rest()` inside a view. Do not compare
@@ -94,7 +98,9 @@ sources under `node_modules/juis/src` are documented and are the reference.
     id, `list` gives that id and never `{id}`, which would be an entity without values: JuiS gets what it does not know.
     In the `changes` of a save, a list is what was done to it: `{added, changed, removed, order}`, the type `ListChanges`. Send
     that to the server and have it do only that. Never turn it into the whole list, which removes what somebody else added;
-    a server that takes nothing else gets it from `whole()`.
+    a server that takes nothing else gets it from `await whole()`. The `get` of an adapter gives all that the server has of
+    an entity, and its `list` may leave out long fields. For a server that is written for the application, copy the adapter
+    and the server in `node_modules/juis/examples/rest`.
 19. **What the user does is a create, a change, a delete or an action of a model, in this order of preference.** Making
     something (an order, a message, a proposal, an item in a queue) is `create({…}).save()`, deciding a value is setting
     the field and `save()`, taking back is `delete()`, and what sets no value is `Model.action("name")`, declared once
@@ -119,6 +125,11 @@ sources under `node_modules/juis/src` are documented and are the reference.
 
     `Model.changed([…])` is for what no model has written: a push, a poll, a request of the application's own, and
     `afterWrite` of the adapter. Name what has changed on the server, and not what is worked out from it: `basedOn` finds that.
+    Where the server tells the id, give it: `{model: "Bill", id: 7}` in the place of `"Bill"`. Do not fetch that entity yourself.
+22. **Languages are written `sv` or `sv-FI`**, with a hyphen, in a lexicon, in `texts` and in `language.value`.
+23. **A message and the label of a path are whole phrases of the application.** `validate` of a field gives the sentence that
+    the user reads, with the label that it is given. Do not put a sentence together from parts outside of a lexicon.
+24. **Whether an entity is deleted is `entity.isDeleted`.** A field that the server calls `deleted` is a field like any other.
 
 ## When JuiS throws
 
@@ -144,6 +155,8 @@ sources under `node_modules/juis/src` are documented and are the reference.
 | two routers are shown for …                      | Rule 17: `router(routes, context)` in a view; what is beside it is no router |
 | a router takes the context that the view was given | Rule 17: hand on `context` itself, from a route whose pattern ends in `/*` |
 | `isAt(…)` has a parameter                        | Rule 17: `pages.paramsOf(pattern)`                                         |
+| a field was read, and the server has not sent it | Rule 14: `await entity.loadIfNeeded()` before it, or read it in a function that follows it |
+| "sv_FI" is not how a language is written         | Rule 22                                                                    |
 | an entity is not loaded, and `loaded` was read   | The code runs once: `await ref.loadIfNeeded()` or `await loadAndRead(…)`   |
 | the adapter gave something for a model          | The adapter converts the answer of the server: rows with ids, and a total  |
 | the adapter has no `change` or another operation | Add it to the adapter, or make it a `ReadOnlyModel`                        |
@@ -226,6 +239,12 @@ Bill.affectsListsOf = [Bill];
 
 const unpaid = new Query(Bill, () => ({filter: eq(Bill.fields.paid, false)}), list);
 await bill.saveChange(it => it.paid = true); // the list is fetched again, without the bill
+```
+
+One that fits all of a filter, of the many that an entity has. Two conditions on a path could be met by two of them:
+
+```ts
+any(Order.fields.lines, every(eq(Line.fields.product, coffee), gt(Line.fields.quantity, 10)))
 ```
 
 A referenced entity that may not be loaded, where the reader runs again (a function child, a cell, an effect):

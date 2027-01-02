@@ -201,19 +201,29 @@ export interface RoutedView {
 
 type View<Pattern extends string> = (context: RouteContext<Pattern>) => RoutedView;
 
-export interface Route<Pattern extends string = string> {
+export interface RouteOptions {
+    /**
+     * Whether a view that the user leaves is kept, to be shown again as it was left, which it is when this is left out. With
+     * `false` it ends then, and is made anew when its address is shown again: for a page that is to start afresh each time,
+     * and for one that there are thousands of, as the articles of a shop, which would all stay in memory. What is not saved
+     * in an entity is not lost with the view, as it is in the entity. What the view has in signals of its own is.
+     */
+    readonly keep?: boolean;
+}
+
+export interface Route<Pattern extends string = string> extends RouteOptions {
     readonly pattern: Pattern;
     readonly view: (context: Matched<string> & Nested) => RoutedView | Promise<RoutedView>;
 }
 
-export const route = <Pattern extends string>(pattern: Pattern, view: View<Pattern>): Route<Pattern> =>
-    ({pattern, view: view as unknown as Route["view"]});
+export const route = <Pattern extends string>(pattern: Pattern, view: View<Pattern>, options?: RouteOptions): Route<Pattern> =>
+    ({...options, pattern, view: view as unknown as Route["view"]});
 
 /** A route whose view is in a module of its own, fetched when the route is first shown. */
 export const lazyRoute = <Pattern extends string>(pattern: Pattern, load: () => Promise<{
     default: View<Pattern>
-}>): Route<Pattern> =>
-    ({pattern, view: context => load().then(module => building(() => module.default(context as unknown as RouteContext<Pattern>)))});
+}>, options?: RouteOptions): Route<Pattern> =>
+    ({...options, pattern, view: context => load().then(module => building(() => module.default(context as unknown as RouteContext<Pattern>)))});
 
 /** What is shown where no view of a route can be. A router inside a view shows what the one outside does. */
 export interface RouterOptions {
@@ -295,14 +305,31 @@ class Place {
 const root = new Place("the page", "", () => currentPath.value);
 const places = new WeakMap<object, Place>();
 
-/** A view that a router keeps. */
+/** A view that a router has made, and keeps unless its route says that it does not. */
 class Kept {
     readonly place: Place;
     /** Undefined while its module is fetched. */
     readonly view = signal<RoutedView | undefined>(undefined);
+    readonly #endsWhenLeft: boolean;
+    #hasEnded = false;
 
-    constructor(place: Place) {
+    constructor(place: Place, route?: RouteOptions) {
         this.place = place;
+        this.#endsWhenLeft = route?.keep === false;
+    }
+
+    /** Whether its time is over, also when it has not come yet. */
+    get hasEnded(): boolean {
+        return this.#hasEnded || this.view.peek()?.content.destroyed === true;
+    }
+
+    /** The user has gone to another view. */
+    leave(): void {
+        if (this.#endsWhenLeft && !this.#hasEnded) {
+            this.#hasEnded = true;
+            // After what comes in its place is shown
+            queueMicrotask(() => this.view.peek()?.content.destroy());
+        }
     }
 
     title(): string | null | undefined {
@@ -372,7 +399,8 @@ function moveFocus(): void {
 
 /**
  * Shows the view of the first route that matches the address. A view is created the first time its address is shown
- * and kept after that, so going back to it is immediate and finds it as it was left.
+ * and kept after that, so going back to it is immediate and finds it as it was left. One of a route with `{keep: false}`
+ * ends when it is left, and is created anew the next time.
  */
 export class Router<Patterns extends string> extends Component {
     /** The view of the address, for the routers alone: what is outside follows the address and not the view. @internal */
@@ -389,20 +417,40 @@ export class Router<Patterns extends string> extends Component {
         const found = computed(() => match(routes, place.rest()));
         this.#found = found;
         const views = new Map<string, Kept>();
+        const visits = signal(0);
         // Apart from showing the view, which happens again when the view has loaded
         this.effect(() => {
+            visits.value;
             const path = place.rest();
             const match = found.value;
             // Two routes can match the same part of an address, as "/a" and "/a/*" do, and each has a view of its own
             const key = match ? `${match.route.pattern} ${match.matched}` : ` ${path}`;
             let kept = views.get(key);
-            if (!kept || kept.view.peek()?.content.destroyed) {
+            if (!kept || kept.hasEnded) {
+                const forget = (one: Kept) => {
+                    if (views.get(key) === one) {
+                        views.delete(key);
+                    }
+                };
                 // A view that could not be loaded is not kept, so that it is tried again the next time
-                kept = keptByCaller(() => building(() => match ? createView(match, place, options, () => views.delete(key))
+                kept = keptByCaller(() => building(() => match ? createView(match, place, options, forget)
                     : keep(new Kept(new Place(path, place.base + path, () => "/")), options.notFound(path), path)));
                 views.set(key, kept);
             }
+            const before = this.shown.peek();
             this.shown.value = kept;
+            if (before !== kept) {
+                before?.leave();
+            }
+            // Nothing else would let go of those that are not shown again
+            views.forEach((one, other) => one.hasEnded && views.delete(other));
+        });
+        this.onLeave(() => {
+            // This router is in a view that is kept, and is shown again with it
+            this.shown.peek()?.leave();
+            if (this.shown.peek()?.hasEnded) {
+                visits.update(count => count + 1);
+            }
         });
         this.add(() => this.shown.value?.view.value?.content ?? options.loading());
         this.#takePlace();
@@ -498,7 +546,7 @@ function keep(kept: Kept, view: RoutedView, path: string): Kept {
     return kept;
 }
 
-function createView(found: Match, outer: Place, options: RouterOptions, forget: () => void): Kept {
+function createView(found: Match, outer: Place, options: RouterOptions, forget: (view: Kept) => void): Kept {
     const prefix = found.matched === "/" ? "" : found.matched;
     let lastRest = "/";
     const context: Matched<string> & Nested = {
@@ -516,15 +564,23 @@ function createView(found: Match, outer: Place, options: RouterOptions, forget: 
     if (found.route.pattern.endsWith("/*")) {
         places.set(context, place);
     }
-    const kept = new Kept(place);
+    const kept = new Kept(place, found.route);
     const created = found.route.view(context);
     if (!(created instanceof Promise)) {
         return keep(kept, created, context.path);
     }
-    created.then(view => keep(kept, view, context.path)).catch((error: unknown) => {
+    created.then(view => {
+        keep(kept, view, context.path);
+        if (kept.hasEnded) {
+            // The user went on before it came
+            view.content.destroy();
+        }
+    }).catch((error: unknown) => {
         console.error(`Could not load the view for ${context.path}`, error);
-        forget();
-        keep(kept, building(() => options.error(error)), context.path);
+        forget(kept);
+        if (!kept.hasEnded) {
+            keep(kept, building(() => options.error(error)), context.path);
+        }
     });
     return kept;
 }

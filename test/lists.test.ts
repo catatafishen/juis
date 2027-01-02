@@ -4,7 +4,7 @@ import {effect} from "../src/core/signals.ts";
 import {
     type Adapter, connect, type Entity, type EntityId, type Json, type JsonObject, type ListChanges, Model, type Row,
 } from "../src/data.ts";
-import {changedList} from "./listServer.ts";
+import {changedList} from "../examples/rest/server.ts";
 
 interface Part extends Entity {
     name: string | null;
@@ -90,7 +90,7 @@ const own: Adapter = {
     },
     async change(_model, id, changes, _extras, whole) {
         sent.push(changes);
-        wholes.push(whole());
+        wholes.push(await whole());
         await gate;
         if (refusal) {
             throw refusal;

@@ -2,7 +2,7 @@ import {beforeEach, test} from "node:test";
 import assert from "node:assert/strict";
 import {effect} from "../src/core/signals.ts";
 import {type Adapter, connect, type Entity, type JsonObject, Model, type Ref, type Row} from "../src/data.ts";
-import {changedList} from "./listServer.ts";
+import {changedList} from "../examples/rest/server.ts";
 
 interface Line extends Entity {
     text: string | null;

@@ -3,31 +3,71 @@ import assert from "node:assert/strict";
 import {effect, onMisuse, signal} from "../src/core/signals.ts";
 import {language, lexicon} from "../src/i18n/i18n.ts";
 import {onLoadFailure} from "../src/data/failures.ts";
-import {asc, count, type Entity, Model, type Order, type Ref} from "../src/data/model.ts";
+import {asc, countDistinct, type Entity, Model, type Order, type Ref} from "../src/data/model.ts";
 import {Query} from "../src/data/query.ts";
 import {ApiError} from "./rest.ts";
 
 const t = lexicon({
-    en_US: {edit: "Edit", editorCard: {submit: "Save"}, rows: "Export ${count|numberFormat} rows of ${list.name}"},
-    sv_FI: {edit: "Ändra", editorCard: {submit: "Spara"}, rows: "Exportera ${count|numberFormat} rader"},
+    en: {edit: "Edit", editorCard: {submit: "Save"}, rows: "Export ${count|numberFormat} rows of ${list.name}"},
+    "sv-FI": {edit: "Ändra", editorCard: {submit: "Spara"}, rows: "Exportera ${count|numberFormat} rader"},
 });
 
 test("a phrase follows the language, also by its first two letters, and falls back to English", () => {
-    language.value = "sv_FI";
+    language.value = "sv-FI";
     assert.equal(t("editorCard.submit"), "Spara");
-    language.value = "sv_SE";
+    language.value = "sv-SE";
     assert.equal(t("edit"), "Ändra");
-    language.value = "de_DE";
+    language.value = "de-DE";
     assert.equal(t("edit"), "Edit");
+});
+
+test("the text of the nearest language is shown: the same one, without the country, of another country, English, the first", () => {
+    const of = (tags: string[]) => lexicon(Object.fromEntries(tags.map(tag => [tag, {hello: tag}])));
+    const shown = (wanted: string, ...tags: string[]) => {
+        language.value = wanted;
+        return of(tags)("hello");
+    };
+    assert.equal(shown("pt-PT", "en", "pt-BR", "pt-PT"), "pt-PT");
+    assert.equal(shown("pt-PT", "en", "pt-BR", "pt"), "pt");
+    assert.equal(shown("pt-PT", "en", "pt-BR"), "pt-BR");
+    assert.equal(shown("zh-Hant-TW", "zh", "zh-Hant"), "zh-Hant");
+    assert.equal(shown("de", "sv", "en-GB"), "en-GB");
+    assert.equal(shown("de", "sv", "fi"), "sv");
+    language.value = "en";
+});
+
+test("a language that is written in another way is an error that says how it is written", () => {
+    assert.throws(() => lexicon({"en": {hello: "Hello"}, "sv_FI": {hello: "Hej"}}), /"sv_FI" is not how a language is written.*"sv-FI"/);
+    const greeting = lexicon({en: {hello: "Hello"}});
+    language.value = "sv_FI";
+    assert.throws(() => greeting("hello"), /"sv_FI" is not how/);
+    language.value = "en";
+});
+
+test("a language of the browser that is none, as where the system has no language, is passed over", async () => {
+    const before = Object.getOwnPropertyDescriptor(globalThis, "navigator")!;
+    const languageWith = async (...languages: string[]): Promise<string> => {
+        Object.defineProperty(globalThis, "navigator", {configurable: true, value: {languages}});
+        // A module of another address is read anew
+        const address = `../src/i18n/i18n.ts?languages=${languages.join()}`;
+        return ((await import(address)) as {language: typeof language}).language.peek();
+    };
+    try {
+        assert.equal(await languageWith("en-US@posix", "sv-FI"), "sv-FI");
+        assert.equal(await languageWith("en-US@posix"), "en");
+        assert.equal(await languageWith("sv-FI", "en"), "sv-FI");
+    } finally {
+        Object.defineProperty(globalThis, "navigator", before);
+    }
 });
 
 test("a phrase that one language lacks is no key, and is shown in English when it is asked for all the same", () => {
     const [english, swedish] = [{open: "Open", close: "Close"}, {open: "Öppna"}];
-    const partly = lexicon({en_US: english, sv_FI: swedish});
-    language.value = "sv_FI";
+    const partly = lexicon({en: english, "sv-FI": swedish});
+    language.value = "sv-FI";
     assert.equal(partly("open"), "Öppna");
     // @ts-expect-error Swedish has no such phrase
-    assert.throws(() => partly("close"), /The phrase close is missing in sv_FI/);
+    assert.throws(() => partly("close"), /The phrase close is missing in sv-FI/);
     onMisuse(() => undefined);
     try {
         // @ts-expect-error Swedish has no such phrase
@@ -40,13 +80,13 @@ test("a phrase that one language lacks is no key, and is shown in English when i
 });
 
 test("values are filled in and formatted", () => {
-    language.value = "en_US";
+    language.value = "en";
     assert.equal(t("rows", {count: 12345, list: {name: "bills"}}), "Export 12,345 rows of bills");
 });
 
 test("a day without a time is written as that day in every time zone, and as its options say", () => {
-    language.value = "en_US";
-    const days = lexicon({en_US: {due: "Due ${day|dateFormat}"}});
+    language.value = "en";
+    const days = lexicon({en: {due: "Due ${day|dateFormat}"}});
     const timeZone = process.env.TZ;
     process.env.TZ = "America/New_York";
     try {
@@ -58,10 +98,10 @@ test("a day without a time is written as that day in every time zone, and as its
 });
 
 test("a text read in an effect is translated again when the language changes", () => {
-    language.value = "en_US";
+    language.value = "en";
     const seen: string[] = [];
     effect(() => void seen.push(t("edit")));
-    language.value = "sv_FI";
+    language.value = "sv-FI";
     assert.deepEqual(seen, ["Edit", "Ändra"]);
 });
 
@@ -105,7 +145,7 @@ test("a change to an entity fetches a query with aggregates again, and leaves a 
         };
         return Promise.resolve(new Response(JSON.stringify(body)));
     };
-    const [list] = [{}, {aggregates: [count(Stock.id)]}].map(options => new Query(Stock, () => options, {effect}));
+    const [list] = [{}, {aggregates: [countDistinct(Stock.id)]}].map(options => new Query(Stock, () => options, {effect}));
     await tick();
     const stock = list!.rows.value[0]!;
     stock.name = "Renamed";
@@ -161,18 +201,18 @@ test("a list is fetched from the path it is given instead of the one of the mode
 });
 
 test("a value that is missing is left out of a phrase, and is no date and no 0", () => {
-    language.value = "en_US";
-    const missing = lexicon({en_US: {due: "Due ${day|dateFormat}", rows: "${count|numberFormat} rows"}});
+    language.value = "en";
+    const missing = lexicon({en: {due: "Due ${day|dateFormat}", rows: "${count|numberFormat} rows"}});
     assert.equal(missing("due", {day: null}), "Due ");
     assert.equal(missing("rows", {count: undefined}), " rows");
     assert.equal(missing("rows", {count: 0}), "0 rows");
 });
 
 test("a language is another one when its code has three letters and only starts like one of two", () => {
-    const greeting = lexicon({en_US: {hello: "Hello"}, fi_FI: {hello: "Hei"}});
-    language.value = "fil_PH";
+    const greeting = lexicon({en: {hello: "Hello"}, "fi-FI": {hello: "Hei"}});
+    language.value = "fil-PH";
     assert.equal(greeting("hello"), "Hello");
-    language.value = "fi_SE";
+    language.value = "fi-SE";
     assert.equal(greeting("hello"), "Hei");
-    language.value = "en_US";
+    language.value = "en";
 });

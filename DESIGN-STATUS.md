@@ -26,10 +26,18 @@ for an error that cannot be put right in another way, and the notes of the relea
 - what happens when a view is left and comes back: what an effect returned, `onShow`, `onLeave`, `reloadOnReturn`;
 - where the page is scrolled to and what gets the focus: `isReady`, `currentHash`;
 - how it is declared what a write changes: `basedOn`, `affectsListsOf`, `affects`;
-- the OData adapter.
+- the OData adapter;
+- what an adapter is told beside its operations: `any`, `pickedAt`, and `whole()` that is waited for.
 
-**What has changed since**, against the first list: a list in the `changes` that an adapter gets is what was done to it, and
-no longer all that is in it. As the first beta had it, a line that somebody else had added was lost by the next save.
+**What has changed since**, against the first list. As the first beta had it, a line that somebody else had added was lost by
+the next save: a list in the `changes` that an adapter gets is now what was done to it, and no longer all that is in it.
+
+After that, everything was gone through that was as it was because the first application had it so, and not because it is
+right for any. What went wrong in silence was an error to put right: a field that a list had left out was read as empty, and
+could be saved as such; an id below zero was taken for a new entity; a delete set a field `deleted`; and JSON was merged one
+level deep, so that a key inside was never taken away. The rest was a habit of that application: `like`, `count` and
+`isInOrAny`, `sv_FI`, labels and messages that JuiS put together in the order that English and Swedish have, `_name` in a
+path, and the example adapter, which spoke to its server. It is better done in a beta than left for good.
 
 It becomes 2.0 when the three applications have been in normal use for some weeks without a change to one of these that
 breaks them.
@@ -64,7 +72,8 @@ Documented as they are when the documentation is written.
   `eq`/`ne` take no `null`. Filters are combined with `every`/`some`. Around a field with a view, `withView`,
   `fieldIn`, `fieldViewOf` and the types `AnyField` and `Viewed` are public.
 - **Router**: a route is the whole of its address, unless its pattern ends in `/*`. The parameters of a pattern are
-  typed. A view that is left is kept and shown again, never destroyed for being old. A view is `{title, content}`: the
+  typed. A view that is left is kept and shown again, never destroyed for being old, unless its route says `{keep: false}`.
+  Only whole routes say that, and not how many views are kept: which one goes would depend on what else the user has opened. A view is `{title, content}`: the
   title is required, and the routers join those of nested views. The router moves the focus, and scrolls to the element
   that an address names, which it waits for until the view says that it is ready (`isReady`). There is one router for
   each view, and a nested one takes the context of its view. The shown view cannot be asked for from outside, since
@@ -91,8 +100,12 @@ Documented as they are when the documentation is written.
   the caller that knows which is meant, a form or a decision at once, and neither the model nor the adapter, so it is no
   setting of those. It is no option of `save` either: that would need `only` to be right as well. A function and not an
   object of values, so that it covers what is owned and the compiler sees a `readonly` field.
+- **What is not here of an entity** is not empty. A row of a list, of a reference or of an answer to a write may leave fields
+  out, and only an answer to `get` has all that there is. A read that is followed has the rest fetched, and another one is
+  misuse, as with `loaded`. It was weighed to have the application say which fields a list leaves out. That would be one
+  more thing to keep the same as the server, and what has come is known anyway.
 - **What changed on the server**: `Model.changed(names)` is the one way to say it, by a push, a poll or a request of the
-  application's own. A name that no model has is no error, as servers have more than a frontend shows. It is not for after a
+  application's own. With the id of the entity it is fetched again wherever it is reached from, if it is here. A name that no model has is no error, as servers have more than a frontend shows. It is not for after a
   write through a model: what that changes is declared, with `basedOn`, or with `affectsListsOf` for the lists of the
   model itself, for two models that change each other and for what would follow a model that is based on much. That and
   `affects` are on `ReadOnlyModel`, as an action on what is only read is a write too. The first application had it in 13
@@ -100,7 +113,9 @@ Documented as they are when the documentation is written.
   with `[]`.
 - **Presentation**: `present(Model, …)` is the one place where a model says how it is shown.
 - **Texts**: `lexicon(...)` with typed phrase keys. Only a phrase that every language has is a key, which the types
-  see to. A language that is missing gives the same language of another country, then English.
+  see to. Languages are BCP 47 tags, as `Intl`, browsers and the `lang` of a page have them, and another way of writing one is
+  an error. A language that is missing gives the same one without the country, of another country, English, or the first.
+  JuiS puts no phrases together: the label of a path and what is wrong with a value are for the application to word.
 - **Misuse**: one switch, `onMisuse(report)`, for what is written against a rule that only shows while the program
   runs. It throws unless the application asks for something else, as logging where the users are. Under it: a value
   that can change read while a view is built, `once` that gives a view, a free `effect` in a build, a component
@@ -130,12 +145,16 @@ Documented as they are when the documentation is written.
   out, and answers are checked where they come in. What only one server has, as reports and exports, is no operation: the
   application asks for it itself. A list says how it goes on by a count or by a cursor, and a
   query loads more by either. The adapter has to say what a field that is not in a row means. Options of an application are
-  declared in `ListExtras` and `SaveExtras`. An adapter for a
-  REST server is in `examples/rest`, to copy, and its tests are those of the data layer.
+  declared in `ListExtras` and `SaveExtras`. An adapter to copy is in `examples/rest`, with a server that its tests run
+  against. It was that of the first application, whose headers were its own. It is now what one would write for JuiS: plain
+  HTTP, a list narrowed by one header that any language can read (RFC 9651 with JSON in it), `QUERY` for what is too long,
+  `ETag`, problems as RFC 9457, and nothing of a search in an address. An `Idempotency-Key` for writes is left out until it
+  is more than a draft.
 - **A change of a list** is what was added, changed and removed, in `changes` in the place of the list, with the order only
   when something was moved. It was the whole list, where one that was missing was to be removed, and so nothing told
   what the user had removed from what the page had not seen. Only the page knows that, so it has to say it. The words
-  are those of OData and of any database, and not of one server. A server that only takes whole lists has `whole()`. New
+  are those of OData and of any database, and not of one server. A server that only takes whole lists has `whole()`, which is
+  waited for, as what is not here of the entity is fetched first. New
   ones have no key that an answer has to repeat: they are known by their order, and by their values beside those
   of others.
 - **Ready-made adapters** are for published standards only, each an entry point of its own. OData is the first, as it is the
@@ -168,9 +187,8 @@ Each of these would have been a breaking change after a release.
 
 ## Open
 
-- **An entity that is only reached through a reference** is not fetched again by `Model.changed`: it is in no list and
-  nobody follows it. An application that is told the ids of what changed can fetch those itself. To be decided when a
-  view shows something out of date for it.
+- **Files go to the server after the save**, in a request of their own. Whether one that fails leaves the save done is for
+  the application to tell the user. To be looked at when an application has trouble with it.
 
 ## Next
 

@@ -63,7 +63,7 @@ const guided: Adapter = {
     },
     async change(model, id, changes, _extras, whole) {
         // The patch has a list as it is to be, and not what is changed in it
-        const all = whole();
+        const all = await whole();
         const patch = Object.fromEntries(model.fields.filter(({name}) => name in changes)
             .map(({name, reference}) => [name, (reference?.owned ? all : changes)[name]!]));
         return rowOf(model, await ask("PATCH", `/${model.path}/${id}`, bodyOf(model, patch)));
@@ -258,7 +258,7 @@ test("a field that the row lacks is empty or as it was, as the adapter says", as
 
 test("a save can have all of what an entity owns, with what is saved of it and nothing else", async () => {
     const album = Album.ingest({
-        id: "y", title: "Blue", label: "l", tracks: [{id: "1", title: "One", playTime: 1}, {id: "2", title: "Two", playTime: 2}],
+        id: "y", title: "Blue", soldOutAt: null, label: "l", tracks: [{id: "1", title: "One", playTime: 1}, {id: "2", title: "Two", playTime: 2}],
     });
     const [first, second] = album.tracks as [Track, Track];
     first.playTime = 9;
@@ -266,31 +266,31 @@ test("a save can have all of what an entity owns, with what is saved of it and n
     album.title = "Bluer";
     album.tracks = [...album.tracks, Track.create({title: "Three"})];
     let whole: Json;
-    adapter.change = (...given) => {
-        whole = given[4]();
+    adapter.change = async (...given) => {
+        whole = await given[4]();
         return guided.change!(...given);
     };
     serve = (_method, _address, body) => ({id: "y", title: "Blue", ...body});
     await first.save({only: [Track.fields.playTime], throughOwner: album});
     // What is changed and not in the save is not in it, but a list goes as it is
     assert.deepEqual(whole!, {
-        id: "y", title: "Blue", label: "l",
+        id: "y", title: "Blue", soldOutAt: null, label: "l",
         tracks: [{id: "1", title: "One", playTime: 9}, {id: "2", title: "Two", playTime: 2}, {title: "Three"}],
     });
     assert.equal(calls[0], 'PATCH /albums/y {"tracks":[{"id":"1","title":"One","play_time":9},{"id":"2","title":"Two","play_time":2},{"title":"Three"}]}');
-    // What a page read as empty is not known to be empty
-    assert.equal(album.soldOutAt, null);
+    // What is not here of it is fetched before, as a server that puts it in the place of what it has would empty that
     whole = null;
-    Object.assign(adapter, {absentFields: "unsent"});
-    const told = Album.ingest({id: "w", title: "Told", tracks: []});
-    assert.equal(told.soldOutAt, null);
-    told.title = "New";
-    serve = (_method, _address, body) => ({id: "w", ...body});
-    await told.save();
-    assert.deepEqual(whole, {id: "w", title: "New", tracks: []});
-    const unknown = Album.ingest({id: "z", tracks: [{id: "3", title: "Three"}, "4"]});
-    unknown.tracks[0]!.title = "Third";
-    await assert.rejects(unknown.save(), /Track 4 is not loaded, so all of it cannot be sent/);
+    calls = [];
+    const listed = Album.ingest({id: "w", title: "Told", tracks: [{id: "3", title: "Three"}]});
+    listed.title = "New";
+    const has: JsonObject = {id: "w", title: "Told", sold_out_at: "2026-01-02T00:00:00.000Z", tracks: [{id: "3", title: "Three", play_time: 3}, {id: "4", title: "Four"}]};
+    serve = (method, _address, body) => method === "GET" ? has : {...has, ...body};
+    await listed.save();
+    assert.deepEqual(whole, {
+        id: "w", title: "New", soldOutAt: "2026-01-02T00:00:00.000Z", label: null,
+        tracks: [{id: "3", title: "Three", playTime: 3}, {id: "4", title: "Four", playTime: null}],
+    });
+    assert.deepEqual(calls, ["GET /albums/w", 'PATCH /albums/w {"title":"New"}']);
 });
 
 test("a list has to say how many there are or where the next are", async () => {

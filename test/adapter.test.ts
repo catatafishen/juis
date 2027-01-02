@@ -2,11 +2,11 @@ import {beforeEach, test} from "node:test";
 import assert from "node:assert/strict";
 import {effect, signal} from "../src/core/signals.ts";
 import {
-    type Adapter, type Condition, type ConditionValue, connect, type Entity, eq, every, Filter, ge, idIn, isIn, isInOrAny, isNull,
-    type Json, like, type ListRequest, lt, Model, ne, NotFoundError, onLoadFailure, Query, type ReadOnlyEntity, ReadOnlyModel, type Ref,
+    type Adapter, type Condition, type ConditionValue, connect, contains, type Entity, eq, every, Filter, ge, idIn, isIn, isNull,
+    type Json, type ListRequest, lt, Model, ne, NotFoundError, onLoadFailure, Query, type ReadOnlyEntity, ReadOnlyModel, type Ref,
     type Row, some, sum,
 } from "../src/data.ts";
-import {changedList} from "./listServer.ts";
+import {changedList} from "../examples/rest/server.ts";
 
 interface Author extends Entity<string> {
     name: string | null;
@@ -76,6 +76,8 @@ function fits(row: Row, condition: Condition): boolean {
             return Number(String(value).slice(5, 7)) === condition.value;
         case "day":
             return Number(String(value).slice(8, 10)) === condition.value;
+        case "any":
+            return (value as unknown as Row[]).some(one => fits(one, condition.of));
     }
 }
 
@@ -214,7 +216,7 @@ test("a filter is a tree that says what the fields are, with days as days", asyn
     assert.deepEqual(await found(eq(author, Author.ingest("jane"))), [1]);
     assert.deepEqual(request!.filter, {kind: "compare", field: {name: "author.id", kind: "string"}, operator: "=", value: "jane"});
     assert.deepEqual(await found(isNull(author)), [3]);
-    assert.deepEqual(await found(every(like(title, "E"), lt(pages, 500))), [1]);
+    assert.deepEqual(await found(every(contains(title, "E"), lt(pages, 500))), [1]);
     assert.deepEqual(await found(every(every(ne(title, "Emma"), ge(pages, 1)), isIn(author, ["leo"]))), [2]);
     assert.equal(request!.filter?.kind === "every" && request!.filter.of.length, 3);
     assert.deepEqual(await found(some(eq(title, "Emma"), idIn([3]))), [1, 3]);
@@ -222,7 +224,7 @@ test("a filter is a tree that says what the fields are, with days as days", asyn
     assert.equal(request!.filter?.kind === "compare" && request!.filter.value, "1970-01-01T00:00:00.000Z");
 
     // Every row is asked for without a filter, and no row is not asked for at all
-    for (const all of [Filter.all, every(), every(Filter.all, Filter.all), some(Filter.all, eq(pages, 1)), isInOrAny(pages, [])]) {
+    for (const all of [Filter.all, every(), every(Filter.all, Filter.all), some(Filter.all, eq(pages, 1))]) {
         assert.equal((await found(all)).length, 3);
         assert.ok(!("filter" in request!));
     }

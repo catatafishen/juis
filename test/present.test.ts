@@ -2,6 +2,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {onMisuse} from "../src/core/signals.ts";
 import {type Entity, Field, Model, type Ref} from "../src/data/model.ts";
+import {language} from "../src/i18n/i18n.ts";
 import {
     type AnyField,
     cellOf,
@@ -19,6 +20,7 @@ import {
     present,
     presentDefaults,
     problemOf,
+    textsOf,
     titleOf,
     wasRefused,
     withView,
@@ -119,11 +121,43 @@ test("a field at a path is shown as the field at its end, with the entity that h
         fields: {name: {label: "Name", cell: (name, contact) => `${name} (${contact.city})`}},
     });
     const name = Bill.fieldAt("contact.name");
-    assert.equal(labelOf(name), "Contact name");
+    assert.equal(labelOf(name), "Contact: Name");
     assert.equal(labelOf(withView(name, {label: "Customer"})), "Customer");
     assert.equal(cellOf(name, bill), "Ada (Vasa)");
     assert.equal(cellOf(Bill.fields.contact, bill), "→Ada of Vasa");
     assert.equal(orderFieldOf(Bill.fields.contact)?.name, "contact.city");
+});
+
+test("what a field at a path is called is for the application to say, which has the texts of its fields", () => {
+    interface Depot extends Entity {
+        name: string | null;
+    }
+
+    interface Round extends Entity {
+        depot: Ref<Depot> | null;
+    }
+
+    const Depot = new Model<Depot>("PathDepot", "depots", {name: "string"});
+    const Round = new Model<Round>("Round", "rounds", {depot: {to: "PathDepot"}});
+    present(Depot, {texts: {en: {name: {label: "Name"}}, de: {name: {label: "Name"}}}});
+    present(Round, {texts: {en: {depot: {label: "Depot", genitive: "Depot's"}}, de: {depot: {label: "Lager", genitive: "Lagers"}}}});
+    const name = Round.fieldAt("depot.name");
+    assert.equal(labelOf(name), "Depot: Name");
+    presentDefaults({
+        ...defaults(),
+        pathLabel: (reference, rest) => language.value === "de" ? `${labelOf(rest)} des ${String(textsOf(reference)?.genitive)}`
+            : `${String(textsOf(reference)?.genitive)} ${labelOf(rest).toLowerCase()}`,
+    });
+    try {
+        assert.equal(labelOf(name), "Depot's name");
+        language.value = "de";
+        assert.equal(labelOf(name), "Name des Lagers");
+        assert.equal(labelOf(withView(name, {label: "Ort"})), "Ort");
+    } finally {
+        language.value = "en";
+        presentDefaults(defaults());
+    }
+    assert.throws(() => present(new Model<Depot>("WrongDepot", "", {name: "string"}), {texts: {sv_FI: {}}}), /"sv_FI" is not how a language is written/);
 });
 
 test("a field shown another way keeps what its model says about it, also when that is said later", () => {
@@ -151,7 +185,7 @@ test("an entity cannot be saved without what its fields require", () => {
     present(Item, {
         fields: {
             name: {label: "Name", required: true},
-            price: {label: "Price", problem: price => price < 0 ? "cannot be negative." : undefined},
+            price: {label: "Price", validate: (price, label) => price < 0 ? `${label} cannot be negative.` : undefined},
         },
     });
     const fields = [Item.fields.name, Item.fields.price];
@@ -319,11 +353,11 @@ test("many behind a reference are an empty cell while it is missing, and a requi
     });
     present(Group, {});
     present(Member, {});
-    present(Membership, {fields: {groups: {required: true, label: "Groups", problem: () => "should not be asked about"}}});
+    present(Membership, {fields: {groups: {required: true, label: "Groups", validate: () => "An empty one is not asked about"}}});
     presentDefaults(defaults());
     assert.equal(cellOf(Membership.fieldAt("member.groups"), Membership.ingest({id: 1, member: null, groups: []})), "");
     const membership = Membership.create({});
     assert.match(problemOf(Membership.fields.groups, membership)!, /^Groups is a required field/);
     membership.groups = [Group.ingest({id: 1, name: "A"})];
-    assert.equal(problemOf(Membership.fields.groups, membership), "Groups should not be asked about");
+    assert.equal(problemOf(Membership.fields.groups, membership), "An empty one is not asked about");
 });

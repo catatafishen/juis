@@ -68,7 +68,7 @@ const own: Adapter = {
     },
     async change(model, id, changes, _extras, whole) {
         calls.push(`change ${model.name} ${JSON.stringify(changes)}`);
-        return rowOf(id as number, {...changes, ...changes.items && {items: whole().items!}});
+        return rowOf(id as number, {...changes, ...changes.items && {items: (await whole()).items!}});
     },
     async delete(model) {
         calls.push(`delete ${model.name}`);
@@ -284,7 +284,7 @@ test("reverting takes back what was changed in a child before it was taken out o
 });
 
 test("a file that was chosen for what an entity owns is sent when the entity is saved", async () => {
-    const bill = Bill.ingest({id: 4, number: 1, items: [{id: 41, name: "a", photo: null}]});
+    const bill = Bill.ingest({id: 4, number: 1, date: null, customer: null, extra: null, items: [{id: 41, name: "a", photo: null}]});
     const known = bill.items[0]!;
     const made = Item.create({name: "b"});
     known.chooseFile(Item.fields.photo, new File(["x"], "known.png"));
@@ -370,7 +370,7 @@ test("what is worked out from what a save changes besides the entity is fetched 
         await write();
         return of().map((count, index) => count > before[index]!);
     };
-    const bill = Bill.ingest({id: 5, number: 1, items: [{id: 51, name: "a"}]});
+    const bill = Bill.ingest({id: 5, number: 1, date: null, customer: null, extra: null, items: [{id: 51, name: "a", photo: null}]});
     bill.number = 2;
     assert.deepEqual(await changed(() => bill.save()), [false, false, false, false, false]);
     bill.items[0]!.name = "b";

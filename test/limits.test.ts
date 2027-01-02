@@ -60,12 +60,14 @@ const own: Adapter = {
     },
     async create(_model, values) {
         calls.push(`create ${JSON.stringify(values)}`);
-        const row = {id: rows.size + 1, position: rows.size + 1, ...values} as Row;
+        const row = {
+            id: rows.size + 1, position: rows.size + 1, owner: null, subject: null, options: null, note: null, parts: [], ...values,
+        } as Row;
         rows.set(row.id as number, row);
         return row;
     },
     async change(_model, id, changes, _extras, whole) {
-        calls.push(`change ${JSON.stringify(changes)} of ${JSON.stringify(whole())}`);
+        calls.push(`change ${JSON.stringify(changes)} of ${JSON.stringify(await whole())}`);
         rows.set(id as number, {...rows.get(id as number)!, ...changes});
         return rows.get(id as number)!;
     },
@@ -114,7 +116,7 @@ test("a field that only the server sets is not set here, and one that is set on 
     job.note = "b";
     await job.save();
     // What the server decides is not sent back to it as if it were chosen here
-    assert.match(calls[1]!, /^change \{"note":"b"\} of \{"id":1,"subject":"mill","note":"b"/);
+    assert.match(calls[1]!, /^change \{"note":"b"\} of \{"id":1,"subject":"mill","options":null,"note":"b"/);
     assert.doesNotMatch(calls[1]!, /position/);
 });
 

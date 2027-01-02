@@ -637,3 +637,98 @@ test("a view without a title or a context that is not the router's own is refuse
     // @ts-expect-error Nothing is left over for a router by a route that does not end in /*
     assert.throws(() => router([route("/", context => view(null, router([], context)))], pages), /ends in \/\*/);
 });
+
+test("a view of a route that does not keep it ends when it is left, and is made anew the next time", async () => {
+    const [built, ended]: [string[], string[]] = [[], []];
+    const counted = (name: string) => {
+        built.push(name);
+        const count = signal(0);
+        const content = h("p", h("button", {onclick: () => count.value++}), () => `${name} ${count.value}`);
+        content.onDestroy(() => ended.push(name));
+        return {title: name, content};
+    };
+    const shown = show(router([
+        route("/", () => counted("home")),
+        route("/articles/:id", ({params}) => counted(`article ${params.id}`), {keep: false}),
+    ], pages));
+    const click = () => shown.el.querySelector("button")!.click();
+    click();
+    navigate("/articles/1");
+    click();
+    // What does not lead away from it leaves it alone
+    navigate("/articles/1?size=2#top");
+    navigate("/articles/1/");
+    await tick();
+    assert.deepEqual([text(shown), ended], ["article 1 1", []]);
+    navigate("/articles/2");
+    assert.equal(text(shown), "article 2 0");
+    await tick();
+    assert.deepEqual(ended, ["article 1"]);
+    navigate("/articles/1");
+    assert.equal(text(shown), "article 1 0");
+    navigate("/");
+    // Left and back again at once
+    navigate("/articles/1");
+    navigate("/");
+    await tick();
+    assert.equal(text(shown), "home 1");
+    assert.deepEqual(built, ["home", "article 1", "article 2", "article 1", "article 1"]);
+    assert.deepEqual(ended, ["article 1", "article 2", "article 1", "article 1"]);
+});
+
+test("a view that is not kept ends with the view around it that is left, also when that one is kept", async () => {
+    const built: string[] = [];
+    const counted = (name: string) => {
+        built.push(name);
+        return view(name, name);
+    };
+    const shown = show(router([
+        route("/", () => view(null, "home")),
+        route("/shop/*", context => view("shop", router([
+            route("/", () => counted("front")),
+            route("/news", () => counted("news"), {keep: false}),
+        ], context))),
+    ], pages));
+    for (const path of ["/shop", "/shop/news", "/", "/shop/news", "/", "/shop", "/shop/news"]) {
+        navigate(path);
+        await tick();
+    }
+    assert.equal(text(shown), "news");
+    assert.equal(document.title, "news · shop · App");
+    assert.deepEqual(built, ["front", "news", "news", "news"]);
+});
+
+test("a view that is not kept and comes when the user has gone on is ended, and does not take the place of another", async () => {
+    const loads: ((title: string) => void)[] = [];
+    const fails: ((error: Error) => void)[] = [];
+    const ended: string[] = [];
+    const shown = show(router([
+        route("/", () => view(null, "home")),
+        lazyRoute("/slow", () => new Promise((resolve, reject) => {
+            fails.push(reject);
+            loads.push(title => resolve({default: () => {
+                const content = h("p", title);
+                content.onDestroy(() => ended.push(title));
+                return {title, content};
+            }}));
+        }), {keep: false}),
+    ], pages));
+    const {error} = console;
+    console.error = () => undefined;
+    try {
+        for (const path of ["/slow", "/", "/slow", "/", "/slow"]) {
+            navigate(path);
+            await tick();
+        }
+        assert.deepEqual([text(shown), loads.length], ["loading", 3]);
+        loads[0]!("first");
+        fails[1]!(new Error("offline"));
+        await tick();
+        assert.deepEqual([text(shown), ended], ["loading", ["first"]]);
+        loads[2]!("third");
+        await tick();
+        assert.deepEqual([text(shown), ended], ["third", ["first"]]);
+    } finally {
+        console.error = error;
+    }
+});

@@ -1,6 +1,6 @@
 import {misuse, type Reactive, read, type Signal, signal} from "../core/signals.ts";
 import type {AnyEntity, Entity, EntityId, Field, FieldKind, FieldWrapper, Model, ReadOnlyModel, Ref} from "../data/model.ts";
-import {inLanguage} from "../i18n/i18n.ts";
+import {checkLanguage, inLanguage} from "../i18n/i18n.ts";
 import type {Component} from "../ui/component.ts";
 
 export type Shown = string | Component;
@@ -51,8 +51,11 @@ export interface FieldView<T, V> {
     help?: Reactive<string | undefined>;
     /** A form is not saved while the field is empty. */
     required?: boolean;
-    /** What is wrong with a value, as the end of a sentence that starts with the label. An empty value is not asked about. */
-    problem?: (value: NonNullable<V>) => string | undefined;
+    /**
+     * Why a value cannot be saved, as the whole sentence that the user is shown, or undefined when it can. The label is
+     * given for a sentence that names the field. An empty value is not asked about.
+     */
+    validate?: (value: NonNullable<V>, label: string) => string | undefined;
     /** A form shows the value without a way to change it. */
     readOnly?: boolean;
     cell?: (value: V, entity: T) => Shown;
@@ -70,7 +73,10 @@ export interface FieldView<T, V> {
     fills?: readonly string[];
 }
 
-/** The texts of a model's fields by language, as `{name: {label: "Namn", help: "…"}}`. See {@link labelOf}. */
+/**
+ * The texts of a model's fields by language, as `{sv: {name: {label: "Namn", help: "…"}}}`. A field may have more of them, for
+ * the application to ask for with {@link textsOf}.
+ */
 type FieldTexts = Record<string, Record<string, unknown>>;
 
 /** How a model is shown. An application adds to it as to {@link FieldView}. */
@@ -116,6 +122,13 @@ export interface Defaults {
     list: (cells: readonly Shown[]) => Shown;
     /** What the user is told when a field with the label must have a value and has none. In English by default. */
     required?: (label: string) => string;
+    /**
+     * What a field at a path through references is called, as `bill.contact.name`: `reference` is the one that the path starts
+     * with and `rest` is the field that the rest of it is. By default the one label after the other, `Bill: Name`, as how they
+     * would stand in one phrase depends on the language. An application has that in its own words:
+     * ``pathLabel: (reference, rest) => `${textsOf(reference)?.genitive} ${labelOf(rest)}` ``.
+     */
+    pathLabel?: (reference: Field, rest: Field) => string;
 }
 
 let defaults: Defaults | undefined;
@@ -145,6 +158,7 @@ export function present<T extends AnyEntity>(model: ReadOnlyModel<T>, view: Mode
     if (modelViews.has(model)) {
         throw new Error(`${model.name} is presented twice, and only one of the two could be how it is shown`);
     }
+    Object.keys(view.texts ?? {}).forEach(checkLanguage);
     modelViews.set(model, view);
     const views: Record<string, FieldView<T, never> | undefined> = {...view.fields, ...view.derived};
     const derived = Object.keys(view.derived ?? {}).map(name => {
@@ -189,10 +203,10 @@ function entryOf(field: Field) {
     return entry;
 }
 
-const textsOf = (field: Field) => {
+/** The texts of a field in the current language, as its model was presented with them: its label, its help and what else is there. */
+export const textsOf = (field: Field): { readonly label?: string; readonly help?: string; readonly [name: string]: unknown } | undefined => {
     const texts = entryOf(field)?.texts;
-    return texts && inLanguage(texts)[shownAs(field).name] as
-        { label?: string; genitiveLabel?: string; help?: string } | undefined;
+    return texts && inLanguage(texts)[shownAs(field).name] as ReturnType<typeof textsOf>;
 };
 
 /**
@@ -213,14 +227,9 @@ export function modelViewOf<T extends AnyEntity>(model: ReadOnlyModel<T>): Model
     return (modelViews.get(model) ?? {}) as ModelView<T>;
 }
 
-/** A label as it stands after another word. An abbreviation, which has a capital second letter, is left as it is. */
-const withinLabel = (label: string): string =>
-    /^.\p{Lu}/u.test(label) ? label : label.charAt(0).toLowerCase() + label.slice(1);
-
 /**
  * What the field is called. A field at a path through references says whose it is, as two fields of a list can end in
- * the same one: `currentTicket.customer` is "Current ticket customer". The texts of the reference can give it a
- * `genitiveLabel` for that ("Ticket's").
+ * the same one: see {@link Defaults.pathLabel}.
  */
 export function labelOf(shown: AnyField): string {
     if (shown instanceof Viewed) {
@@ -230,7 +239,7 @@ export function labelOf(shown: AnyField): string {
     const steps = shownAs(field) === field ? undefined : field.through?.steps;
     if (steps) {
         const [reference, rest] = steps;
-        return `${textsOf(reference)?.genitiveLabel ?? labelOf(reference)} ${withinLabel(labelOf(rest))}`;
+        return defaults?.pathLabel?.(reference, rest) ?? `${labelOf(reference)}: ${labelOf(rest)}`;
     }
     return ownLabelOf(field) ?? nameAsLabel(field);
 }
@@ -281,8 +290,7 @@ export function problemOf<T extends Entity<EntityId>>(shown: AnyField<T>, entity
     if (value === null || value === undefined || value === "" || (field.many && Array.isArray(value) && value.length === 0)) {
         return view.required ? defaults?.required?.(labelOf(shown)) ?? `${labelOf(shown)} is a required field.` : undefined;
     }
-    const problem = view.problem?.(value as NonNullable<unknown>);
-    return problem && `${labelOf(shown)} ${problem}`;
+    return view.validate?.(value as NonNullable<unknown>, labelOf(shown));
 }
 
 /** One that is only read is never new. */

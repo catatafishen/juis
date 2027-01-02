@@ -1,5 +1,5 @@
 import type {Comparison, Condition, ConditionValue, FieldInfo} from "./adapter.ts";
-import {type EntityId, Field, type Ref} from "./model.ts";
+import {dayOf, type EntityId, Field, pickIn, type Ref} from "./model.ts";
 
 /** Which rows of a list are asked for. It is made with the functions below, as `eq(Bill.fields.paid, false)`. */
 export class Filter {
@@ -24,34 +24,32 @@ function combined(kind: "every" | "some", filters: readonly Filter[]): Filter {
 /** Of a reference, the id is what is compared. */
 const compared = (field: Field): FieldInfo =>
     field.isRelation ? {...infoOf(field), name: `${field.name}.id`, kind: field.target.id.kind} : infoOf(field);
-export function infoOf(field: Field): FieldInfo {
-    const many = manyIn(field);
-    return {name: field.name, kind: field.kind, ...many.length > 0 && {manyAt: many}};
-}
 
-/** The parts of the path of a field that end at what there are many of. */
-function manyIn(field: Field): string[] {
-    const many: string[] = [];
+/** What the adapter is told of a field, with the parts of its path that end at what there are many of, or at one of those. */
+export function infoOf(field: Field): FieldInfo {
+    const [manyAt, pickedAt]: [string[], string[]] = [[], []];
     const names = field.name.split(".");
     let model = field.model;
-    for (const [index, name] of names.entries()) {
-        const step = model.fieldList.find(one => one.name === name);
+    for (let index = 0; index < names.length; index++) {
+        const step = model.fieldList.find(one => one.name === names[index]);
         if (!step?.isRelation) {
             break;
         }
+        const isPicked = step.many && index + 1 < names.length && pickIn(names[index + 1]!) !== undefined;
+        index += isPicked ? 1 : 0;
         if (step.many) {
-            many.push(names.slice(0, index + 1).join("."));
+            (isPicked ? pickedAt : manyAt).push(names.slice(0, index + 1).join("."));
         }
         if (index < names.length - 1) {
             model = step.target;
         }
     }
-    return many;
+    return {name: field.name, kind: field.kindOfOne, ...manyAt.length > 0 && {manyAt}, ...pickedAt.length > 0 && {pickedAt}};
 }
 
 function valueOf(value: unknown, field: Field): ConditionValue {
     if (value instanceof Date) {
-        return (field.kind === "date" ? field.toJson(value) : value.toISOString()) as string;
+        return field.kindOfOne === "date" ? dayOf(value) : value.toISOString();
     }
     if (typeof value === "object" && value !== null && "id" in value) {
         return value.id as EntityId;
@@ -87,7 +85,7 @@ export const ge = comparison(">=");
 export const lt = comparison("<");
 export const le = comparison("<=");
 /** The rows that have the text in the field, in capitals or not. */
-export const like = <Owner, Value>(field: Field<Owner, Value>, value: string | number): Filter =>
+export const contains = <Owner, Value>(field: Field<Owner, Value>, value: string | number): Filter =>
     new Filter({kind: "contains", field: infoOf(field), value});
 export const isNull = <Owner, Value>(field: Field<Owner, Value>): Filter =>
     new Filter({kind: "compare", field: infoOf(field), operator: "=", value: null});
@@ -105,9 +103,41 @@ export const isIn = <Owner, Value>(field: Field<Owner, Value>, values: readonly 
 /** The rows with one of the ids. */
 export const idIn = (ids: readonly EntityId[]): Filter =>
     ids.length > 0 ? new Filter({kind: "in", field: {name: "id", kind: typeof ids[0] as "number" | "string"}, values: ids}) : Filter.none;
-/** As {@link isIn}, but no values at all leave every row. */
-export const isInOrAny = <Owner, Value>(field: Field<Owner, Value>, values: readonly (Operand<Value> | EntityId)[]): Filter =>
-    values.length > 0 ? isIn(field, values) : Filter.all;
+
+/**
+ * The rows that have one in the field that fits all of the filter, which is of the fields of that one:
+ * `any(Bill.fields.items, every(eq(Item.fields.text, "Coffee"), gt(Item.fields.price, 5)))` is the bills with a coffee for more
+ * than 5. With `every(eq(Bill.fieldAt("items.text"), "Coffee"), gt(Bill.fieldAt("items.price"), 5))` it may be two of them.
+ */
+export function any<Owner, Each>(field: Field<Owner, readonly Each[]>, filter: Filter): Filter {
+    if (filter.isNone) {
+        return Filter.none;
+    }
+    if (!filter.condition) {
+        return notNull(field);
+    }
+    const {target} = field as Field;
+    const other = namesIn(filter.condition).find(name => !target.findField(name));
+    if (other !== undefined) {
+        throw new Error(`The filter in any(${field.model.name}.${field.name}, …) is of ${other}, which ${target.name} has not. It is of the `
+            + `fields of one ${target.name}, as eq(${target.name}.fields.…, …)`);
+    }
+    return new Filter({kind: "any", field: infoOf(field), of: filter.condition});
+}
+
+/** The names of the fields that a condition is on. */
+function namesIn(condition: Condition): string[] {
+    switch (condition.kind) {
+        case "every":
+        case "some":
+            return condition.of.flatMap(namesIn);
+        case "compareFields":
+            return [condition.field.name, condition.other.name];
+        default:
+            return [condition.field.name];
+    }
+}
+
 /** The rows that every one of the filters leaves. */
 export const every = (...filters: Filter[]): Filter =>
     filters.some(filter => filter.isNone) ? Filter.none : combined("every", filters);

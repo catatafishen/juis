@@ -1,152 +1,210 @@
-import type {Adapter, Condition, EntityId, FieldInfo, Json, JsonObject, ListRequest, ModelInfo, Row} from "juis/data";
-import {api, ApiError} from "./api.ts";
+import type {
+    Adapter, AnyEntity, Condition, EntityId, Field, FieldInfo, Json, JsonObject, ListOptions, ModelInfo, ReadOnlyModel, Row,
+} from "juis/data";
+import {headerOf, type ListQuery, type ListResult, type Problem, type Where} from "./protocol.ts";
 
-/**
- * What this server takes besides what JuiS asks for. The compiler then knows it in `new Query(Bill, () => ({query}))`
- * and in `bill.save({more})`.
- */
+/** What this server takes besides what JuiS asks for. The compiler then knows it in `new Query(Bill, () => ({path}))`. */
 declare module "juis/data" {
     interface ListExtras {
-        /** Where the server has a list of its own choosing, instead of the list of all: `bills/top-up/7`. */
+        /** Where the server has a list of its own choosing, instead of the list of all: `bills/due`. */
         path?: string;
-        query?: Record<string, string | number | undefined>;
-        headers?: Record<string, string | number | undefined>;
-    }
-
-    interface SaveExtras {
-        /** Goes to the server with the save, for what it takes besides the fields of the entity. */
-        more?: JsonObject;
-        /** Where a new entity is sent when the server makes it in another way than usual: `products/copy/12`. */
-        createAt?: string;
     }
 }
 
-interface Answer<Data> {
-    data: Data;
+export interface RestOptions {
+    /** Where the server is. On the same origin as the page, the browser need not ask it first whether it may send a header. */
+    url?: string;
+    /** Asked before each request, for a token. A cookie that the browser sends by itself needs none of this. */
+    headers?: () => Record<string, string>;
 }
 
-interface Listed extends Answer<Row[]> {
-    metadata: {
-        totalCount?: number | string;
-        aggregations?: { field: string; aggregation: string; result: number | string | null }[];
-    };
+/** The adapter, and what this server has besides what JuiS asks for. An application adds its own here. */
+export interface RestServer extends Adapter {
+    /**
+     * Every row that the options leave as a file, with what the fields have in its columns. A link cannot ask for it, as what
+     * is searched for would be in its address: the page gives the file to the user with `URL.createObjectURL`.
+     */
+    fileOf<T extends AnyEntity>(model: ReadOnlyModel<T>, columns: readonly Field<T>[],
+                                options?: Pick<ListOptions<T>, "filter" | "orderBy" | "search" | "path">): Promise<Blob>;
 }
 
-const addressOf = (model: ModelInfo, id: EntityId): string => `${model.path}/${encodeURIComponent(id)}`;
-const namesOf = (fields: readonly FieldInfo[]): string[] => fields.map(field => field.name);
+/** What the server answered instead of what was asked for. A network that is gone is another error. */
+export class ApiError extends Error {
+    readonly status: number;
+    readonly problem: Partial<Problem>;
 
-/** A condition as the server reads it: `{f1: field, o: operator, v: value}`, and two of them as `{l, o, r}`. */
-export function whereOf(condition: Condition): Json {
+    constructor(status: number, problem: Partial<Problem>) {
+        super(problem.detail ?? problem.title ?? `The server answered with the error ${status}`);
+        this.status = status;
+        this.problem = problem;
+    }
+}
+
+const ATTEMPTS = 3;
+const RETRY_DELAY_MS = 1000;
+/** How many lists are remembered, to be told that they are as they were. */
+const REMEMBERED = 50;
+const JSON_TYPE = "application/json";
+
+const isMissing = (response: Response) => response.status === 404 || response.status === 410;
+const wait = (milliseconds: number) => new Promise(resolve => setTimeout(resolve, milliseconds));
+const whenOnline = () => globalThis.navigator?.onLine === false
+    ? new Promise(resolve => addEventListener("online", resolve, {once: true})) : undefined;
+
+async function checked(response: Response): Promise<Response> {
+    if (!response.ok) {
+        throw new ApiError(response.status, await response.json().catch(() => ({})) as Partial<Problem>);
+    }
+    return response;
+}
+
+/** A condition as the server reads it. */
+function whereOf(condition: Condition): Where {
     switch (condition.kind) {
         case "every":
-        case "some": {
-            const o = condition.kind === "every" ? "and" : "or";
-            return condition.of.map(whereOf).reduce((l, r) => ({l, o, r}));
-        }
-        case "compare": {
-            const {field, operator, value} = condition;
-            // The server reads a text to compare as a point in time, and compares a day as its midnight in UTC
-            return {f1: field.name, o: operator, v: field.kind === "date" && value !== null ? `${value}T00:00:00.000Z` : value};
-        }
+            return ["and", ...condition.of.map(whereOf)];
+        case "some":
+            return ["or", ...condition.of.map(whereOf)];
+        case "compare":
+            return [condition.operator, nameOf(condition.field), condition.value];
         case "compareFields":
-            return {f1: condition.field.name, o: condition.operator, f2: condition.other.name};
+            return [condition.operator, nameOf(condition.field), {field: nameOf(condition.other)}];
         case "in":
-            return {
-                f1: condition.field.name, o: "in",
-                v: condition.values.map(value => condition.field.kind === "date" && value !== null ? `${value}T00:00:00.000Z` : value),
-            };
+            return ["in", nameOf(condition.field), [...condition.values]];
         case "contains":
-            return {f1: condition.field.name, o: "~", v: condition.value};
+            return ["contains", nameOf(condition.field), String(condition.value)];
         case "month":
         case "day":
-            return {f1: condition.field.name, o: condition.kind, v: condition.value};
+            return [condition.kind, nameOf(condition.field), condition.value];
+        case "any":
+            return ["any", nameOf(condition.field), whereOf(condition.of)];
     }
 }
 
-/** The headers for which rows a list has and how they are sorted. */
-export const narrowing = ({filter, orderBy, search}: Pick<ListRequest, "filter" | "orderBy" | "search">) => ({
-    "Where": filter && JSON.stringify(whereOf(filter)),
-    "Order-By": orderBy.map(({field, descending}) => field.name + (descending ? " desc" : "")).join(", ") || undefined,
-    "Suggestion-Filter": search && JSON.stringify({
-        searchString: search.text, fields: namesOf(search.fields), orderBy: namesOf(search.orderBy),
-    }),
+type Named = Pick<FieldInfo, "name" | "pickedAt">;
+
+function nameOf({name, pickedAt}: Named): string {
+    if (pickedAt) {
+        throw new Error(`The server does not know ${name}, which is about one of many`);
+    }
+    return name;
+}
+
+/** Which rows, in which order, for a list and for a file of one. */
+const rowsOf = (
+    filter: Condition | undefined, orderBy: readonly { readonly field: Named; readonly descending: boolean }[] = [],
+    search?: { readonly text: string; readonly fields: readonly Named[]; readonly orderBy?: readonly Named[] },
+): ListQuery => ({
+    ...filter && {where: whereOf(filter)},
+    ...orderBy.length > 0 && {sort: orderBy.map(({field, descending}) => (descending ? "-" : "") + nameOf(field))},
+    ...search?.text && {search: {text: search.text, fields: search.fields.map(nameOf), sort: (search.orderBy ?? []).map(nameOf)}},
 });
 
-/** Gives undefined for what the server does not have. */
-async function unlessMissing<T>(answer: Promise<T>): Promise<T | undefined> {
-    try {
-        return await answer;
-    } catch (error) {
-        if (error instanceof ApiError && error.status === 404) {
-            return undefined;
+/** The adapter for a server that speaks as `protocol.ts` has it: `connect(rest())`. */
+export function rest({url = "/api", headers}: RestOptions = {}): RestServer {
+    const lists = new Map<string, { readonly etag: string; readonly result: ListResult }>();
+    const addressOf = (model: ModelInfo, id: EntityId) => `${model.path}/${encodeURIComponent(id)}`;
+
+    /** Only what reads is tried again: the server may have done a write whose answer was lost. */
+    async function send(method: string, path: string, init: { headers?: Record<string, string>; body?: BodyInit } = {}): Promise<Response> {
+        for (let attempt = 1; ; attempt++) {
+            await whenOnline();
+            try {
+                return await fetch(`${url}/${path}`, {method, body: init.body ?? null, headers: {...headers?.(), ...init.headers}});
+            } catch (error) {
+                if ((method !== "GET" && method !== "QUERY") || attempt === ATTEMPTS) {
+                    throw error;
+                }
+                await wait(RETRY_DELAY_MS * attempt);
+            }
         }
-        throw error;
     }
-}
 
-/**
- * The way to a server with a resource for each model: `GET bills` for a list, that is narrowed by headers, and `GET`,
- * `PATCH` and `DELETE bills/7`, `POST bills` and `POST bills/7/<field>` for a file. An answer has what was asked for
- * in `data`.
- */
-export const restAdapter: Adapter = {
-    // "empty" if the server leaves out the fields that have no value, instead of writing null for them
-    absentFields: "unsent",
-
-    async list(model, {filter, orderBy, search, firstRow, maxRows, aggregates, extras}) {
-        const {data, metadata} = await api.request<Listed>("GET", extras.path ?? model.path, {
-            query: extras.query,
-            headers: {
-                ...narrowing({filter, orderBy, search}),
-                "Max-Rows": maxRows,
-                "First-Row": firstRow,
-                "aggregations": aggregates.length > 0
-                    ? JSON.stringify(aggregates.map(({kind, field}) => ({aggregation: kind, field: field.name}))) : undefined,
-                ...extras.headers,
-            },
-        });
-        return {
-            rows: data,
-            total: Number(metadata.totalCount ?? data.length),
-            aggregates: aggregates.map(({kind, field}) => {
-                const found = metadata.aggregations?.find(one => one.field === field.name && one.aggregation === kind);
-                return found && Number(found.result);
-            }),
-        };
-    },
-
-    async get(model, ids) {
-        if (ids.length === 1) {
-            const found = await unlessMissing(api.request<Answer<Row>>("GET", addressOf(model, ids[0]!)));
-            return found ? [found.data] : [];
+    /**
+     * Asks for the rows of a query. Where the page shows a list again, it is mostly as it was, and the server then says only
+     * that. The answer is remembered here and not by the browser, which would write it to the disk, and which keeps one
+     * answer for an address, whatever the header was.
+     */
+    async function ask(path: string, query: ListQuery): Promise<ListResult> {
+        const key = `${path} ${JSON.stringify(query)}`;
+        const known = lists.get(key);
+        const response = await sendQuery(path, query, {Accept: JSON_TYPE, ...known && {"If-None-Match": known.etag}});
+        let answer = known;
+        if (response.status !== 304) {
+            const result = await (await checked(response)).json() as ListResult;
+            const etag = response.headers.get("ETag");
+            if (!etag) {
+                return result;
+            }
+            answer = {etag, result};
         }
-        const {data} = await api.request<Listed>("GET", model.path, {
-            headers: {
-                ...narrowing({filter: {kind: "in", field: model.fields[0]!, values: ids}, orderBy: []}),
-                "Max-Rows": ids.length,
-            },
-        });
-        return data;
-    },
+        // The last one that was used goes last, and the first one goes when there are too many
+        lists.delete(key);
+        lists.set(key, answer!);
+        if (lists.size > REMEMBERED) {
+            lists.delete(lists.keys().next().value!);
+        }
+        return answer!.result;
+    }
 
-    async create(model, values, {more, createAt}) {
-        return (await api.request<Answer<Row>>("POST", createAt ?? model.path, {body: {...values, ...more}})).data;
-    },
+    /** Something between that does not let QUERY through has to be told to, or the server takes such a one as a POST. */
+    function sendQuery(path: string, query: ListQuery, accepted: Record<string, string>): Promise<Response> {
+        const header = headerOf(query);
+        return header !== undefined ? send("GET", path, {headers: {...accepted, "List-Query": header}})
+            : send("QUERY", path, {headers: {...accepted, "Content-Type": JSON_TYPE}, body: JSON.stringify(query)});
+    }
 
-    // The server takes the changes of a list as JuiS has them: what was added, changed and removed, and the order
-    async change(model, id, changes, {more}) {
-        return (await api.request<Answer<Row>>("PATCH", addressOf(model, id), {body: {id, ...changes, ...more}})).data;
-    },
+    /**
+     * A write has JSON also when there is nothing to say. The browser does not let the form of another site send that, which
+     * could have the user do something there without knowing.
+     */
+    const write = (method: string, path: string, values: Json) =>
+        send(method, path, {headers: {"Content-Type": JSON_TYPE}, body: JSON.stringify(values)}).then(checked);
+    const rowOf = async (response: Response) => await response.json() as Row;
 
-    async delete(model, id) {
-        await unlessMissing(api.request("DELETE", addressOf(model, id)));
-    },
+    return {
+        absentFields: "unsent",
 
-    async upload(model, id, field, file) {
-        return (await api.upload<Answer<Row>>(`${addressOf(model, id)}/${field}`, file)).data;
-    },
+        list: (model, {filter, orderBy, search, firstRow, maxRows, aggregates, extras}) => ask(extras.path ?? model.path, {
+            ...rowsOf(filter, orderBy, search),
+            ...firstRow && {skip: firstRow},
+            ...maxRows !== undefined && {limit: maxRows},
+            ...aggregates.length > 0 && {aggregates: aggregates.map(({kind, field}) => [kind, nameOf(field)])},
+        }),
 
-    async act(model, id, {name}, values) {
-        return (await api.request<{ data?: Row }>("POST", `${addressOf(model, id)}/${name}`, {body: values})).data;
-    },
-};
+        async get(model, ids) {
+            if (ids.length > 1) {
+                // Those that one page refers to, in one request
+                return (await ask(model.path, {where: ["in", "id", [...ids]], limit: ids.length, whole: true})).rows;
+            }
+            const response = await send("GET", addressOf(model, ids[0]!));
+            return isMissing(response) ? [] : [await rowOf(await checked(response))];
+        },
+
+        create: async (model, values) => rowOf(await write("POST", model.path, values)),
+
+        // The server takes what was done to a list as JuiS says it
+        change: async (model, id, changes) => rowOf(await write("PATCH", addressOf(model, id), changes)),
+
+        async delete(model, id) {
+            const response = await send("DELETE", addressOf(model, id));
+            if (!isMissing(response)) {
+                await checked(response);
+            }
+        },
+
+        upload: async (model, id, field, file) => rowOf(await checked(await send("PUT", `${addressOf(model, id)}/${field}`, {
+            headers: {"Content-Type": file.type || "application/octet-stream"}, body: file,
+        }))),
+
+        async act(model, id, {name}, values) {
+            const response = await write("POST", `${addressOf(model, id)}/${name}`, values as JsonObject);
+            return response.status === 204 ? undefined : rowOf(response);
+        },
+
+        async fileOf(model, columns, {filter, orderBy, search, path} = {}) {
+            const query = {...rowsOf(filter?.condition, orderBy, search), ...filter?.isNone && {where: ["or"] as Where}, columns: columns.map(nameOf)};
+            return (await checked(await sendQuery(path ?? model.path, query, {Accept: "text/csv"}))).blob();
+        },
+    };
+}

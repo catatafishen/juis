@@ -1,10 +1,33 @@
 import {misuse, signal} from "../core/signals.ts";
 
-/** The language of the user interface, as `sv_FI`. Texts read through a lexicon follow it. */
-export const language = signal((globalThis.navigator?.languages?.[0] ?? "en_US").replace("-", "_"));
+/**
+ * The language of the user interface, written as browsers, `Intl` and the `lang` of a page have it: `sv-FI`, or `sv`. It is
+ * that of the browser until the application sets another. Texts read through a lexicon follow it.
+ */
+export const language = signal(globalThis.navigator?.languages?.find(isLanguage) ?? "en");
 
-/** The language in the form `Intl` wants it: `sv-FI`. */
-export const locale = (): string => language.value.replace("_", "-");
+const checkedTags = new Set<string>();
+
+/** Some browsers name one that is none, as `en-US@posix` where the system has no language. */
+function isLanguage(tag: string): boolean {
+    try {
+        return Intl.getCanonicalLocales(tag).length > 0;
+    } catch {
+        return false;
+    }
+}
+
+/** Fails for a language that is written in another way, as `sv_FI`, which would never be found. */
+export function checkLanguage(tag: string): string {
+    if (!checkedTags.has(tag)) {
+        if (!isLanguage(tag)) {
+            throw new Error(`"${tag}" is not how a language is written. It is its code, and then that of the country if it matters: `
+                + `"sv" or "sv-FI"${tag.includes("_") ? `, so "${tag.replaceAll("_", "-")}"` : ""}`);
+        }
+        checkedTags.add(tag);
+    }
+    return tag;
+}
 
 interface Phrases {
     [key: string]: string | Phrases;
@@ -34,10 +57,10 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/;
 function keptFormats<Options, Format>(make: (locale: string, options: Options | undefined) => Format) {
     const kept = new Map<string, Format>();
     return (options: Options | undefined): Format => {
-        const key = `${locale()} ${JSON.stringify(options)}`;
+        const key = `${language.value} ${JSON.stringify(options)}`;
         let format = kept.get(key);
         if (!format) {
-            format = make(locale(), options);
+            format = make(checkLanguage(language.value), options);
             kept.set(key, format);
         }
         return format;
@@ -62,40 +85,52 @@ const PIPES: Record<string, (value: unknown, values: Values) => string> = {
     }).format(new Date(value as string | Date)),
 };
 
-/** The language of a code such as `sv_FI`. It may have three letters, as `fil_PH`, which is not `fi_FI`. */
-const withoutCountry = (code: string): string | undefined => code.split(/[_-]/, 1)[0];
+/** The language of a tag such as `sv-FI`. It may have three letters, as `fil-PH`, which is not `fi-FI`. */
+const withoutCountry = (tag: string): string => tag.split("-", 1)[0]!.toLowerCase();
 
-/** The entry for the current language: the exact one, else one of the same language, else English. */
-export function inLanguage<T>(lexicons: Record<string, T>): T {
-    const wanted = language.value;
-    const exact = lexicons[wanted];
-    if (exact !== undefined && exact !== null) {
-        return exact;
-    }
-    const sameLanguage = Object.keys(lexicons).find(code => withoutCountry(code) === withoutCountry(wanted));
-    return (lexicons[sameLanguage ?? "en_US"] ?? Object.values(lexicons)[0])!;
-}
+/** The entry for a language that none is for: the English one, or else the first. */
+const fallback = <T>(lexicons: Record<string, T>): T =>
+    (Object.entries(lexicons).find(([tag]) => withoutCountry(tag) === "en")?.[1] ?? Object.values(lexicons)[0])!;
 
 /**
- * The English phrase where the current language has none. The types let a key through only when every language has
- * it, so this is a key that got past them, and it is misuse.
+ * The entry for the current language: of `pt-BR` the exact one, else `pt`, else that of another country with the same
+ * language, else English, else the first.
  */
-function inEnglish(key: string, lexicons: Record<string, Phrases>): unknown {
-    misuse(new Error(`The phrase ${key} is missing in ${language.peek()}, so it is shown in English. Every language `
-        + "of a lexicon has the same phrases."));
-    return lookup(key, lexicons.en_US);
+export function inLanguage<T>(lexicons: Record<string, T>): T {
+    const wanted = checkLanguage(language.value);
+    const parts = wanted.split("-");
+    for (let length = parts.length; length > 0; length--) {
+        const entry = lexicons[parts.slice(0, length).join("-")];
+        if (entry !== undefined && entry !== null) {
+            return entry;
+        }
+    }
+    const sameLanguage = Object.keys(lexicons).find(tag => withoutCountry(tag) === withoutCountry(wanted));
+    return sameLanguage === undefined ? fallback(lexicons) : lexicons[sameLanguage]!;
 }
 
 /**
- * The texts of one part of the program in every language. Returns the function that gives a phrase in the current
- * language, filling in `${name}` from `values`; `${count|numberFormat}` and `${day|dateFormat}` format the value on the way, as
- * `values.numberFormatOptions` and `values.dateFormatOptions` say when they are given.
+ * The phrase in English, or else in the first language, where the current one has none. The types let a key through only
+ * when every language has it, so this is a key that got past them, and it is misuse.
+ */
+function inFallback(key: string, lexicons: Record<string, Phrases>): unknown {
+    misuse(new Error(`The phrase ${key} is missing in ${language.peek()}, so it is shown in another language. Every language `
+        + "of a lexicon has the same phrases."));
+    return lookup(key, fallback(lexicons));
+}
+
+/**
+ * The texts of one part of the program in every language: `lexicon({en: {save: "Save"}, sv: {save: "Spara"}})`. Returns the
+ * function that gives a phrase in the current language, filling in `${name}` from `values`; `${count|numberFormat}` and
+ * `${day|dateFormat}` format the value on the way, as `values.numberFormatOptions` and `values.dateFormatOptions` say when
+ * they are given.
  *
- * Only a phrase that every language has is a key. One that is asked for all the same is shown in English.
+ * Only a phrase that every language has is a key. One that is asked for all the same is shown in another language.
  */
 export function lexicon<T extends Phrases>(lexicons: Record<string, T>): (key: PhraseKey<T>, values?: Values) => string {
+    Object.keys(lexicons).forEach(checkLanguage);
     return (key, values = {}) => {
-        const phrase = lookup(key, inLanguage(lexicons)) ?? inEnglish(key, lexicons);
+        const phrase = lookup(key, inLanguage(lexicons)) ?? inFallback(key, lexicons);
         if (typeof phrase !== "string") {
             return key.slice(key.lastIndexOf(".") + 1);
         }
