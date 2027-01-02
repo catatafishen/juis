@@ -332,6 +332,17 @@ test("a field that is shown under its name for want of a label is misuse, told o
     assert.deepEqual(told.map(message => message.split(" ")[0]), ["Shelf.height"]);
 });
 
+test("the label of a field is asked for only when something is wrong with its value", () => {
+    interface Box extends Entity {
+        height: number | null;
+    }
+
+    const Box = new Model<Box>("Box", "boxes", {height: "number"});
+    present(Box, {fields: {height: {validate: (height, label) => height < 0 ? `${label} cannot be negative.` : undefined}}});
+    assert.deepEqual(misuseIn(() => assert.equal(problemOf(Box.fields.height, Box.create({height: 1})), undefined)), []);
+    assert.equal(misuseIn(() => assert.equal(problemOf(Box.fields.height, Box.create({height: -1})), "height cannot be negative.")).length, 1);
+});
+
 test("many behind a reference are an empty cell while it is missing, and a required list has something in it", () => {
     interface Group extends Entity {
         name: string | null;

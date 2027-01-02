@@ -344,12 +344,12 @@ test("a list of references says what was added and removed, and all of it is the
     await assert.rejects(bill.save(), /Bill\.tags refers to Tag .* which is new/);
     bill.revert();
 
-    // Of a list that is not known here, nothing is said to be removed
+    // What a list was set to says what is out of it also where it was not known here: it is fetched first
     rows.set(5000, {id: 5000, tags: ["x"]});
     const unknown = Bill.ingest({id: 5000, note: null});
     unknown.tags = [a];
     await unknown.save();
-    assert.deepEqual([sent.at(-1), unknown.tags.map(tag => tag.id)], [{tags: {added: ["a"], changed: [], removed: []}}, ["x", "a"]]);
+    assert.deepEqual([sent.at(-1), unknown.tags.map(tag => tag.id)], [{tags: {added: ["a"], changed: [], removed: ["x"]}}, ["a"]]);
     // A new one is made with its lists as they are
     await Bill.create({tags: [b, a], lines: [line("Coffee")]}).save();
     assert.deepEqual(sent.at(-1), {lines: [{name: "Coffee"}], tags: ["b", "a"]});

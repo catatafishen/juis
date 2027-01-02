@@ -109,7 +109,7 @@ export const idIn = (ids: readonly EntityId[]): Filter =>
  * `any(Bill.fields.items, every(eq(Item.fields.text, "Coffee"), gt(Item.fields.price, 5)))` is the bills with a coffee for more
  * than 5. With `every(eq(Bill.fieldAt("items.text"), "Coffee"), gt(Bill.fieldAt("items.price"), 5))` it may be two of them.
  */
-export function any<Owner, Each>(field: Field<Owner, readonly Each[]>, filter: Filter): Filter {
+export function any<Owner, Each>(field: Field<Owner, readonly Each[] | null | undefined>, filter: Filter): Filter {
     if (filter.isNone) {
         return Filter.none;
     }

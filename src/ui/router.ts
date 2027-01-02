@@ -332,6 +332,12 @@ class Kept {
         }
     }
 
+    /** What is around it has ended, and it with that, also when it was never shown. One that comes later ends then. */
+    end(): void {
+        this.#hasEnded = true;
+        this.view.peek()?.content.destroy();
+    }
+
     title(): string | null | undefined {
         const view = this.view.value;
         return view && read(view.title);
@@ -419,7 +425,7 @@ export class Router<Patterns extends string> extends Component {
         const views = new Map<string, Kept>();
         const visits = signal(0);
         // Apart from showing the view, which happens again when the view has loaded
-        this.effect(() => {
+        const showing = this.effect(() => {
             visits.value;
             const path = place.rest();
             const match = found.value;
@@ -449,9 +455,12 @@ export class Router<Patterns extends string> extends Component {
             // This router is in a view that is kept, and is shown again with it
             this.shown.peek()?.leave();
             if (this.shown.peek()?.hasEnded) {
+                // Not before it is shown again, which it never is when this router ends
+                showing.pause();
                 visits.update(count => count + 1);
             }
         });
+        this.onDestroy(() => views.forEach(view => view.end()));
         this.add(() => this.shown.value?.view.value?.content ?? options.loading());
         this.#takePlace();
         if (name !== undefined) {

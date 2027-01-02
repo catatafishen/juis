@@ -65,6 +65,9 @@ interface Access {
 
     /** What the server has for the value. Left out where the value is worked out from other values. */
     saved?(entity: unknown): unknown;
+
+    /** The JSON field that the value is inside of. */
+    readonly within?: Field;
 }
 
 /** How many saves the server has answered, which is the time that questions and saves are told apart by. */
@@ -290,8 +293,12 @@ export class Field<Owner = unknown, Value = unknown> {
         if (!this.access.saved) {
             return readsUnsaved(() => this.get(entity));
         }
+        const {within} = this.access;
+        if (within && !live.isNew && !live.$isChanged(within)) {
+            return false;
+        }
         const value = this.get(entity);
-        if (live.isNew) {
+        if (live.isNew || (within && !live.$isKnown(within))) {
             return value !== null && value !== undefined && !(Array.isArray(value) && value.length === 0);
         }
         return !sameValue(value, this.savedValue(entity), this.kind === "json");
@@ -349,9 +356,19 @@ export class Field<Owner = unknown, Value = unknown> {
                 this.through.field.revert(holder);
             }
         } else if (this.access.set && this.access.saved) {
+            const {within} = this.access;
             batch(() => {
                 live.$dropFile(this.name);
-                this.set(entity, this.savedValue(entity));
+                if (!this.isDirty(entity)) {
+                    return;
+                }
+                if (!within || live.isNew || live.$isKnown(within)) {
+                    this.set(entity, this.savedValue(entity));
+                } else if (within.isMerged) {
+                    live.$putBack(within, this.names.slice(1), {isSet: false, value: undefined});
+                } else {
+                    live.$revert(within);
+                }
             });
         }
     }
@@ -476,9 +493,18 @@ export interface Saving<T = unknown> {
     exclude(...fields: Field<T>[]): void;
 }
 
+/** How many entities have been made here, by which those are told apart that came after something. */
+let entitiesMade = 0;
+
 /** The changes that a save sends of each entity, to be settled when they are saved, and in `json` as they are sent. */
 class Sent extends Map<EntityObject, Record<string, unknown>> {
     readonly json = new Map<EntityObject, JsonObject>();
+    /** What was known when it was sent is not made by it. What came since may be, as a push is often faster than the answer. */
+    readonly #known = entitiesMade;
+
+    mayHaveMade(entity: EntityObject | undefined): boolean {
+        return !entity || entity.$number > this.#known;
+    }
 
     /** The models that there are other entities of when it is saved, as it has another list of what an entity owns. */
     otherLists(): Model[] {
@@ -573,15 +599,14 @@ class Change {
 
     #note(entity: EntityObject, field: Field, before: State): void {
         const after = entity.$stateOf(field);
-        const places = field.isMerged && isJsonObject(before.value) && isJsonObject(after.value)
-            ? changedPlaces(after.value, before.value) : [[]];
+        const inside = field.isMerged && isJsonObject(after.value) && (isJsonObject(before.value) || before.value === null)
+            ? changedPlaces(after.value, before.value ?? {}) : [];
+        const places = inside.length > 0 ? inside : [[]];
         places.forEach(keys => {
             const step = {
                 entity, field, keys, after: entity.$stateOf(field, keys),
-                before: keys.length === 0 ? before : {
-                    isSet: before.isSet && !sameValue(valueAt(before.value, keys), valueAt(entity.$server[field.name], keys), true),
-                    value: valueAt(before.value, keys),
-                },
+                before: keys.length === 0 ? before
+                    : {isSet: before.isSet && entity.$isSetAt(field, keys, before.value), value: valueAt(before.value, keys)},
             };
             this.#steps.push(step);
             (entity.$steps ??= []).push(step);
@@ -626,14 +651,28 @@ class Change {
             .forEach(({entity, field, before}) => this.#note(entity, field, before));
     }
 
-    /** The server has it: what was there before is of no more use to those that came after. */
-    settle(): void {
-        this.#end(next => next.before = {isSet: false, value: undefined});
+    /**
+     * The server has what was sent, which may have been set after this: a later change that was made on top of that leaves what
+     * the server has when it is taken back.
+     */
+    settle(sent?: Sent): void {
+        this.#end((next, {entity, field, keys}) => {
+            const values = sent?.get(entity) ?? {};
+            const there = valueAt(field.name in values ? values[field.name] : entity.$serverValue(field), keys);
+            if (isSame(field, next.before.value ?? null, there ?? null)) {
+                next.before = {isSet: false, value: undefined};
+            }
+        });
     }
 
     /** Puts back what is still as it was set here. */
     takeBack(): void {
-        batch(() => this.#end((next, step) => next.before = step.before, step => {
+        batch(() => this.#end((next, step) => {
+            // Unless the user has set it in between: that is what the later one found
+            if (isSame(step.field, next.before.value ?? null, step.after.value ?? null)) {
+                next.before = step.before;
+            }
+        }, step => {
             if (sameValue(step.entity.$stateOf(step.field, step.keys).value, step.after.value, step.field.kind === "json")) {
                 step.entity.$putBack(step.field, step.keys, step.before);
             }
@@ -726,33 +765,59 @@ let lastTemporaryId = -(2 ** 52);
 const isJsonObject = (value: unknown): value is JsonObject =>
     typeof value === "object" && value !== null && !Array.isArray(value);
 
+/** What is under a key, and not what every object has, as its `constructor`. */
+const under = (json: JsonObject, key: string): Json | undefined => Object.hasOwn(json, key) ? json[key] : undefined;
+
 /**
- * Where a JSON object has another value than the base, as the keys down to it. Under a key that both have an object at, it
- * is the keys inside. A key that is missing is the same as one that is null: the server may leave such a key out.
+ * Where a JSON object has another value than the base, as the keys down to it. It goes down into objects, also into one that
+ * the base has nothing for: somebody else may have put other keys in such a one meanwhile. A key that is missing is the same
+ * as one that is null, as the server may leave such a key out, and so is an object that has only such keys.
  */
 function changedPlaces(value: JsonObject, base: JsonObject): Keys[] {
     return [...new Set([...Object.keys(value), ...Object.keys(base)])].flatMap(key => {
-        const [one, other] = [value[key] ?? null, base[key] ?? null];
-        if (isJsonObject(one) && isJsonObject(other)) {
-            return changedPlaces(one, other).map(keys => [key, ...keys]);
+        const [one, other] = [under(value, key) ?? null, under(base, key) ?? null];
+        if (isJsonObject(one) && (isJsonObject(other) || (other === null && Object.keys(one).length > 0))) {
+            return changedPlaces(one, other ?? {}).map(keys => [key, ...keys]);
         }
         return isSameJson(one, other) || JSON.stringify(one) === JSON.stringify(other) ? [] : [[key]];
     });
 }
 
-const valueAt = (json: unknown, keys: Keys): unknown =>
-    keys.reduce<unknown>((value, key) => isJsonObject(value) ? value[key] : undefined, json);
+/** Where there are values in a JSON object, as the keys down to each. */
+const placesIn = (json: JsonObject): Keys[] => Object.entries(json).flatMap(([key, value]) =>
+    isJsonObject(value) && Object.keys(value).length > 0 ? placesIn(value).map(keys => [key, ...keys]) : [[key]]);
+
+const valueAt = (json: unknown, keys: Keys): Json | undefined =>
+    keys.reduce<Json | undefined>((value, key) => isJsonObject(value) ? under(value, key) : undefined, json as Json | undefined);
 
 /** A copy of a JSON object with the value at the keys, or without the last of them for undefined. */
 function withValueAt(json: unknown, [key = "", ...rest]: Keys, value: Json | undefined): JsonObject {
-    const {[key]: old, ...others} = isJsonObject(json) ? json : {};
-    const inner = rest.length > 0 ? withValueAt(old, rest, value) : value;
-    return inner === undefined ? others : {...isJsonObject(json) ? json : {}, [key]: inner};
+    const object = isJsonObject(json) ? json : {};
+    const {[key]: _old, ...others} = object;
+    const old = under(object, key);
+    // Nothing is put around what is taken away
+    const inner = rest.length === 0 ? value : value === undefined && !isJsonObject(old) ? old : withValueAt(old, rest, value);
+    return inner === undefined ? others : {...object, [key]: inner};
+}
+
+/** As {@link withValueAt} without a value, and without what there was around it alone that the base has nothing for. */
+function withoutValueAt(json: unknown, keys: Keys, base: unknown): JsonObject | undefined {
+    let rest: JsonObject | undefined = withValueAt(json, keys, undefined);
+    for (let around = keys.slice(0, -1); ; around = around.slice(0, -1)) {
+        const left = valueAt(rest, around);
+        if (!isJsonObject(left) || Object.keys(left).length > 0 || isJsonObject(valueAt(base, around))) {
+            return rest;
+        }
+        if (around.length === 0) {
+            return undefined;
+        }
+        rest = withValueAt(rest, around, undefined);
+    }
 }
 
 /** What is at the places of a JSON object and nothing else of it. What is not there is null. */
 const only = (value: unknown, places: readonly Keys[]): JsonObject =>
-    places.reduce<JsonObject>((part, keys) => withValueAt(part, keys, valueAt(value, keys) as Json | undefined ?? null), {});
+    places.reduce<JsonObject>((part, keys) => withValueAt(part, keys, valueAt(value, keys) ?? null), {});
 
 /** A JSON object once a JSON Merge Patch is applied to it, in which null takes a key away. */
 function merged(json: unknown, patch: JsonObject): JsonObject {
@@ -761,7 +826,9 @@ function merged(json: unknown, patch: JsonObject): JsonObject {
         if (value === null) {
             delete result[key];
         } else {
-            result[key] = isJsonObject(value) ? merged(result[key], value) : value;
+            const inner = isJsonObject(value) ? merged(under(result, key), value) : value;
+            // Also a key such as `__proto__` is no more than a key
+            Object.defineProperty(result, key, {value: inner, configurable: true, enumerable: true, writable: true});
         }
     });
     return result;
@@ -806,6 +873,14 @@ function sameValue(one: unknown, other: unknown, isJson: boolean): boolean {
     return Array.isArray(one) && Array.isArray(other) && one.length === other.length
         && one.every((item, index) => Object.is(item, other[index]));
 }
+
+/** Whether there is nothing in a JSON value: in an object only keys that are null, which say the same as no such keys. */
+const hasNothing = (json: unknown): boolean => json === null || json === undefined
+    || (isJsonObject(json) && Object.keys(json).length > 0 && Object.values(json).every(hasNothing));
+
+/** As {@link sameValue}, of a field. In a merged one an object with nothing in it says the same as no object. */
+const isSame = (field: Field, one: unknown, other: unknown): boolean =>
+    sameValue(one, other, field.kind === "json") || (field.isMerged && hasNothing(one) && hasNothing(other));
 
 /** The entities that reading {@link Ref.loaded} has fetched while {@link loadAndRead} reads. */
 let fetchesStarted: Map<EntityObject, Promise<void>> | undefined;
@@ -858,6 +933,7 @@ const NOTHING: Record<string, never> = Object.freeze({});
  */
 export class EntityObject implements Entity {
     declare readonly $model: Model;
+    readonly $number = ++entitiesMade;
     $server: Record<string, unknown> = {};
     $changes: Record<string, unknown> = {};
     /** Made when a file is chosen, as {@link $unsent} and {@link $steps} are when they are needed: nearly no entity has any. */
@@ -868,6 +944,12 @@ export class EntityObject implements Entity {
     $steps: Step[] | undefined;
     /** What is on its way to the server. A change back to the value that is known is a change until that is answered. */
     $sending: Record<string, unknown> | undefined;
+    /** The same as it was sent, which of a merged JSON field is a part. */
+    $sendingJson: JsonObject | undefined;
+    /** The merged JSON fields that were saved without being known here. An older answer does not have what was saved. */
+    $savedUnseen: Set<string> | undefined;
+    /** What owns it, once that is known. What is missing of this one comes with that, as the server may have no address for it. */
+    $owner: EntityObject | undefined;
     $isLoaded = false;
     /**
      * Whether all of its fields are here. A row of a list, of a reference or in the answer to a write may leave fields out.
@@ -882,7 +964,10 @@ export class EntityObject implements Entity {
     $isDeleted = false;
     /** Whether the server had it no longer when it was asked, as a group that the user has left. It may send it again. */
     $isGone = false;
-    /** How many saves the server had answered when it answered the last one of this entity. See {@link takingIn}. */
+    /**
+     * How many saves the server had answered when it answered the last one of this entity, or when it said that it has another
+     * now. See {@link takingIn}.
+     */
     $savedAt = 0;
     /** Counts every change, for what is about the entity as a whole: whether it is loaded, dirty or has a file. */
     readonly $version = signal(0);
@@ -930,9 +1015,10 @@ export class EntityObject implements Entity {
 
     /** Has it fetched for an effect, which runs again when it arrives. */
     $fetch(): void {
-        const fetching = this.$model.$fetchWithOthers(this);
+        const asked = this.$asked;
+        const fetching = asked.$model.$fetchWithOthers(asked);
         fetchesStarted?.set(this, fetching);
-        fetching.catch((error: unknown) => loadFailed(error, `${this.$model.name} ${this.$server.id}`));
+        fetching.catch((error: unknown) => loadFailed(error, `${asked.$model.name} ${asked.$server.id}`));
     }
 
     /**
@@ -971,8 +1057,11 @@ export class EntityObject implements Entity {
     }
 
     async loadIfNeeded(): Promise<this> {
-        if (!this.$isWhole && !this.$isTemporary) {
-            await this.$model.$fetchWithOthers(this);
+        // A list may have left out fields of what it owns as well
+        const isHere = (one: EntityObject) => one.$isWhole || one.$isTemporary;
+        if (!isHere(this) || this.$withOwned().some(one => one.$isLoaded && !isHere(one))) {
+            const asked = this.$asked;
+            await asked.$model.$fetchWithOthers(asked);
         }
         return this;
     }
@@ -1047,17 +1136,24 @@ export class EntityObject implements Entity {
         if (keys.length === 0) {
             return {isSet, value};
         }
-        const now = valueAt(value, keys);
-        return {isSet: isSet && !sameValue(now ?? null, valueAt(saved, keys) ?? null, true), value: now};
+        return {isSet: isSet && this.$isSetAt(field, keys, value), value: valueAt(value, keys)};
+    }
+
+    /** Whether the JSON `whole` has another value at the keys than the server, or may have by the time that a save is answered. */
+    $isSetAt(field: Field, keys: Keys, whole: unknown): boolean {
+        return valueAt(this.$sendingJson?.[field.name], keys) !== undefined
+            || !sameValue(valueAt(whole, keys) ?? null, valueAt(this.$serverValue(field), keys) ?? null, true);
     }
 
     /** Has a field, or a place in it, changed as it was, or not at all. */
     $putBack(field: Field, keys: Keys, {isSet, value}: State): void {
         const {name} = field;
         const saved = this.$serverValue(field);
+        const now = this.$stateOf(field).value;
+        const before = isSet ? value as Json | undefined : valueAt(saved, keys);
         const whole = keys.length === 0 ? isSet ? value : saved
-            : withValueAt(this.$stateOf(field).value, keys, (isSet ? value : valueAt(saved, keys)) as Json | undefined);
-        if (sameValue(whole, saved, field.kind === "json")) {
+            : before === undefined ? withoutValueAt(now, keys, saved) ?? saved : withValueAt(now, keys, before);
+        if (isSame(field, whole, saved)) {
             delete this.$changes[name];
         } else {
             this.$changes[name] = whole;
@@ -1068,10 +1164,10 @@ export class EntityObject implements Entity {
     /** What was sent is answered: a change to what the server has by now is none. */
     $sent(): void {
         const names = Object.keys(this.$sending ?? {});
-        this.$sending = undefined;
+        this.$sending = this.$sendingJson = undefined;
         const fields = this.$model.fields as Record<string, Field>;
         const same = names.filter(name => name in this.$changes
-            && sameValue(this.$changes[name], this.$server[name], fields[name]?.kind === "json"));
+            && isSame(fields[name]!, this.$changes[name], this.$server[name]));
         same.forEach(name => delete this.$changes[name]);
         if (same.length > 0) {
             this.$changed(same);
@@ -1202,6 +1298,12 @@ export class EntityObject implements Entity {
             .filter(([entity]) => entity === this || entity.isNew || untracked(() => entity.isDirty))
             .reduce((previous, [entity]) => previous.then(() => entity.$prepare(scopes, only?.change)), Promise.resolve());
         await prepare();
+        // What a list was set to says what is out of it only where it is known what was in it
+        const isBlind = ([entity, scope]: [EntityObject, Scope]) => !entity.$isTemporary && entity.$model.fieldList
+            .some(field => field.many && field.name in entity.$changes && scope.of(field.name) && !entity.$isKnown(field));
+        if (!this.$isTemporary && [...scopes].some(isBlind)) {
+            await this.$model.fetch(this.id);
+        }
         const {$info} = this.$model;
         // What is changed while the request is on its way is not in it, and stays a change after it
         const sent = new Sent();
@@ -1216,7 +1318,10 @@ export class EntityObject implements Entity {
             .filter(([name]) => scopes.get(entity)?.has(entity.$model.findField(name)?.names ?? [name]))
             .map(([name, file]) => ({entity, name, file})));
         const wasNew = this.isNew;
-        sent.forEach((sending, entity) => entity.$sending = sending);
+        sent.forEach((sending, entity) => {
+            entity.$sending = sending;
+            entity.$sendingJson = sent.json.get(entity);
+        });
         try {
             const row = wasNew
                 ? await server.create($info, values, extrasOf(options))
@@ -1225,7 +1330,7 @@ export class EntityObject implements Entity {
         } finally {
             batch(() => sent.forEach((_sending, entity) => entity.$sent()));
         }
-        only?.change.settle();
+        only?.change.settle(sent);
         try {
             // One after another, as the server saves the entity with each file
             await files.reduce((previous, {entity, name, file}) => previous
@@ -1419,6 +1524,8 @@ export class EntityObject implements Entity {
      * of a merged JSON field, of which it may be some of the keys.
      */
     $settle(sent: Record<string, unknown>, patch: JsonObject): void {
+        // It is there by now, and the server may write it in another way than it was sent
+        this.$sendingJson = undefined;
         const fields = this.$model.fields as Record<string, Field>;
         const settled = Object.keys(sent).filter(name => name in this.$changes && Object.is(this.$changes[name], sent[name])
             && !(fields[name]?.isMerged && isJsonObject(sent[name])));
@@ -1434,12 +1541,15 @@ export class EntityObject implements Entity {
         const merging = Object.keys(sent).filter(name => name in this.$changes && fields[name]?.isMerged && isJsonObject(patch[name]));
         merging.forEach(name => {
             if (name in this.$server) {
-                const saved = merged(this.$server[name], patch[name] as JsonObject);
-                this.$rebase(fields[name]!, saved);
-                this.$server[name] = saved;
+                // What was set since then stays, also where that is what the server had before
+                this.$server[name] = merged(this.$server[name], patch[name] as JsonObject);
+                if (isSame(fields[name]!, this.$changes[name], this.$server[name])) {
+                    delete this.$changes[name];
+                }
             } else if (Object.is(this.$changes[name], sent[name])) {
                 // The server may have other keys, which are fetched when it is read
                 delete this.$changes[name];
+                (this.$savedUnseen ??= new Set()).add(name);
             }
         });
         this.$changed([...settled, ...lists, ...merging]);
@@ -1505,6 +1615,32 @@ export class EntityObject implements Entity {
         return this.$unsent[name];
     }
 
+    /** Whether it is known what the server has for a field, if only that it has nothing. */
+    $isKnown({name}: Field): boolean {
+        return name in this.$server || this.$isWhole;
+    }
+
+    /** Has what is in a field that owns it know that. */
+    $own(value: unknown): void {
+        if (Array.isArray(value)) {
+            (value as EntityObject[]).forEach(child => child.$owner = this);
+        } else if (value instanceof EntityObject) {
+            value.$owner = this;
+        }
+    }
+
+    /**
+     * The one that is asked for to have what is missing of this one: what owns it, as that is what has an address and comes
+     * with all that it owns. One of which there is only the id is asked for itself, as any reference.
+     */
+    get $asked(): EntityObject {
+        let asked: EntityObject = this;
+        while (asked.$isLoaded && asked.$owner && !asked.$owner.$isTemporary) {
+            asked = asked.$owner;
+        }
+        return asked;
+    }
+
     $serverObject(field: Field): JsonObject {
         const value = this.$serverValue(field);
         return isJsonObject(value) ? value : {};
@@ -1520,14 +1656,16 @@ export class EntityObject implements Entity {
                 fields.set(field, this.$stateOf(field));
             }
         }
+        if (field.owned) {
+            this.$own(value);
+        }
         const isChange = field.name in this.$changes;
-        const isJson = field.kind === "json";
         // Emptying a field that the server has not sent is a change, as it may have a value there
-        const isKnown = field.name in this.$server || this.$isWhole;
-        if ((isChange || isKnown) && sameValue(value, this.$valueOf(field), isJson)) {
+        const isKnown = this.$isKnown(field);
+        if ((isChange || isKnown) && isSame(field, value, this.$valueOf(field))) {
             return;
         }
-        if (isKnown && sameValue(value, this.$serverValue(field), isJson) && !(field.name in (this.$sending ?? {}))) {
+        if (isKnown && isSame(field, value, this.$serverValue(field)) && !(field.name in (this.$sending ?? {}))) {
             delete this.$changes[field.name];
         } else {
             this.$changes[field.name] = value;
@@ -1541,29 +1679,45 @@ export class EntityObject implements Entity {
      */
     $apply(json: JsonObject, isWhole: boolean): void {
         // It may say what was before the save. What is not here at all is taken from it all the same, as nothing else has it
-        const isOlder = answerAskedAt !== undefined && this.$savedAt > answerAskedAt;
-        if (isOlder && (this.$isWhole || !this.$isLoaded)) {
+        const isOlder = this.$isOlder;
+        if (isOlder && (this.$isWhole || this.$isGone)) {
             return;
         }
-        if (this.$isGone && !isOlder) {
-            this.$isGone = false;
-            this.$changed([]);
-        }
+        const isBack = this.$isGone;
+        this.$isGone = false;
         const changed: string[] = [];
-        let isMissing = false;
+        let [isMissing, isStale] = [false, false];
         for (const field of this.$model.fieldList) {
             const {name} = field;
-            if (!(name in json)) {
-                isMissing ||= !(name in this.$server);
+            const isKnown = name in this.$server;
+            if (isOlder && !isKnown && this.$savedUnseen?.has(name)) {
+                // It was saved since, so whoever reads it has it asked for again
+                isStale = true;
+                changed.push(name);
                 continue;
             }
-            if (isOlder && name in this.$server) {
+            if (!(name in json)) {
+                isMissing ||= !isKnown;
+                if (isBack && !isKnown) {
+                    changed.push(name);
+                }
+                continue;
+            }
+            if (isOlder && isKnown) {
                 continue;
             }
             const value = field.fromJson(json[name]!, isWhole);
-            if (!(name in this.$server || name in this.$unsent)) {
+            if (field.owned) {
+                this.$own(value);
+            }
+            const isSet = !isKnown && name in this.$changes;
+            // Where it was set before it was known, a list stays what it was set to, and JSON goes on top of what came
+            if (!isKnown && (field.many && isSet || !(name in this.$unsent || field.isMerged && isSet))) {
                 // Nobody has read it yet, so there is nothing to keep the same
                 this.$server[name] = value;
+                if (isSet && field.many && !(name in (this.$sending ?? {})) && sameValue(this.$changes[name], value, false)) {
+                    delete this.$changes[name];
+                }
                 if (value !== null && !(Array.isArray(value) && field.many && value.length === 0)) {
                     changed.push(name);
                 }
@@ -1582,16 +1736,24 @@ export class EntityObject implements Entity {
             this.$server[name] = value;
             changed.push(name);
         }
-        this.$isWhole ||= isWhole || !isMissing;
-        if (changed.length > 0 || !this.$isLoaded) {
+        this.$isWhole ||= !isStale && (isWhole || !isMissing);
+        if (isStale) {
+            this.$model.$askAgain(this.id);
+        }
+        if (changed.length > 0 || !this.$isLoaded || isBack) {
             this.$isLoaded = true;
             this.$changed(changed);
         }
     }
 
+    /** Whether the answer that is taken in was asked for before the server had what it has of this one now. */
+    get $isOlder(): boolean {
+        return answerAskedAt !== undefined && this.$savedAt > answerAskedAt;
+    }
+
     /** The server was asked for it and has none. */
     $leave(): void {
-        if (!this.$isGone && !this.$isDeleted && !this.$isTemporary) {
+        if (!this.$isOlder && !this.$isGone && !this.$isDeleted && !this.$isTemporary) {
             this.$isGone = true;
             this.$changed([]);
         }
@@ -1603,16 +1765,20 @@ export class EntityObject implements Entity {
      * rest a change, and what somebody else saved in another key is not taken back by the next save from here.
      */
     $rebase(field: Field, value: unknown): void {
-        const now = this.$changes[field.name];
+        const {name} = field;
+        const now = this.$changes[name];
         if (!isJsonObject(now)) {
             return;
         }
-        const rebased = changedPlaces(now, this.$serverObject(field))
-            .reduce((whole, keys) => withValueAt(whole, keys, valueAt(now, keys) as Json | undefined ?? null), isJsonObject(value) ? value : {});
-        if (sameValue(rebased, value, true)) {
-            delete this.$changes[field.name];
+        const before = this.$serverObject(field);
+        const sending = this.$sendingJson?.[name];
+        // What is on its way stays as it is here, whether the value is from before or after the server took it
+        const places = [...changedPlaces(now, before), ...isJsonObject(sending) ? placesIn(sending) : []];
+        const rebased = places.reduce((whole, keys) => withValueAt(whole, keys, valueAt(now, keys)), isJsonObject(value) ? value : {});
+        if (isSame(field, rebased, value) && !(name in (this.$sending ?? {}))) {
+            delete this.$changes[name];
         } else {
-            this.$changes[field.name] = rebased;
+            this.$changes[name] = rebased;
         }
     }
 
@@ -1729,8 +1895,11 @@ export class EntityObject implements Entity {
             return undefined;
         }
         if (field.isMerged && isJsonObject(value)) {
-            const places = changedPlaces(value, this.$serverObject(field)).filter(keys => part.has(keys));
-            return places.length > 0 ? only(value, places) : undefined;
+            const changed = changedPlaces(value, this.$serverObject(field));
+            const places = changed.filter(keys => part.has(keys));
+            // An object without keys is a change where there is none
+            const isNewObject = changed.length === 0 && part.all && !isJsonObject(this.$serverValue(field));
+            return places.length > 0 || isNewObject ? only(value, places) : undefined;
         }
         return part.all ? field.toJson(value) : undefined;
     }
@@ -1845,8 +2014,8 @@ function extrasOf({only: _only, throughOwner: _throughOwner, ...extras}: SaveOpt
 
 type Values = Record<string, unknown>;
 
-/** Finds the one of many that a name in a path stands for, if there is one now. */
-type PickOne = (many: readonly AnyEntity[]) => AnyEntity | undefined;
+/** Finds the one of many that a name in a path stands for, if there is one now. They may be of any model, with any fields. */
+type PickOne = (many: readonly (AnyEntity & Record<string, any>)[]) => AnyEntity | undefined;
 let pickNamed = (_name: string): PickOne | undefined => undefined;
 
 /**
@@ -1854,7 +2023,7 @@ let pickNamed = (_name: string): PickOne | undefined => undefined;
  * `seats._window.price` for the one that is called "window". The function is given each name that follows a relation to
  * many and is no number. It gives what finds the one, or undefined for a name that is not such a one, as that of a field:
  *
- *     pickInPaths(name => name.startsWith("_") ? many => many.find(one => (one as Seat).name === name.slice(1)) : undefined);
+ *     pickInPaths(name => name.startsWith("_") ? many => many.find(one => one.name === name.slice(1)) : undefined);
  *
  * It is set once, before any field is asked for. The adapter is told of such a path, see `pickedAt` of a {@link FieldInfo}.
  */
@@ -1933,10 +2102,12 @@ function throughReference(holder: Field, inner: Field, referred: (entity: unknow
 /** The access of a field at the keys inside a JSON field. The field itself says how its value is written as JSON. */
 function insideJson(holder: Field, keys: readonly string[], field: () => Field): Access {
     const within = (whole: unknown) => {
-        const json = keys.reduce<unknown>((value, key) => (value as Values | null)?.[key], whole);
+        const json = keys.reduce<unknown>((value, key) =>
+            typeof value === "object" && value !== null && Object.hasOwn(value, key) ? (value as Values)[key] : undefined, whole);
         return field().fromJson((json ?? null) as Json);
     };
     return {
+        within: holder,
         get: entity => within(holder.get(entity)),
         saved: entity => within(holder.savedValue(entity)),
         set: holder.isWritable ? (entity, value) =>
@@ -2111,7 +2282,7 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
     #loading: { ids: Set<EntityId>; done: Promise<void> } | undefined;
     #info: ModelInfo | undefined;
     readonly #asked = new Map<EntityId, Promise<void>>();
-    /** What {@link fetch} has asked for, so that what is read meanwhile does not ask for the same again. */
+    /** What was asked for with {@link #fetch}, so that what is read meanwhile does not ask for the same again. */
     readonly #fetching = new Map<EntityId, Promise<unknown>>();
     /** Those that were asked for as references, and that the server did not have then. */
     readonly #missing = new Set<EntityId>();
@@ -2171,21 +2342,55 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
         }
         const named = what === "everything" ? [...models.values()]
             : [...new Set(what.map(one => typeof one === "string" ? one : one.model))].flatMap(name => models.get(name) ?? []);
+        const entities = what === "everything" ? [] : [...new Set(what.flatMap(one =>
+            typeof one === "object" ? models.get(one.model)?.$outdate(one.id) ?? [] : []))];
         batch(() => [...named, ...basedOnAny(named)].forEach(model => {
             model.revision.update(count => count + 1);
             model.writes.update(count => count + 1);
         }));
-        if (what !== "everything") {
-            named.forEach(model => model.$refetch(what.flatMap(one => typeof one === "object" && one.model === model.name ? [one.id] : [])));
+        new Set(entities.map(entity => entity.$model)).forEach(model =>
+            model.$refetch(entities.filter(entity => entity.$model === model).map(entity => entity.id)));
+    }
+
+    /**
+     * The server has another one now. What is on its way may have been read before that, so it is taken for older than what is
+     * asked for from here on. Gives the one to fetch for it, if it is here or somebody waits for it.
+     */
+    $outdate(id: EntityId): EntityObject | undefined {
+        const isAsked = this.#asked.has(this.#checked(id)) || this.#fetching.has(id);
+        const entity = this.#entities.get(id) ?? (isAsked ? this.#entity(id) : undefined);
+        if (!entity || entity.$isDeleted || !(entity.$isLoaded || isAsked)) {
+            return undefined;
+        }
+        const asked = entity.$asked;
+        savesAnswered++;
+        [entity, asked].forEach(one => one.$savedAt = savesAnswered);
+        asked.$model.$askAgain(asked.id);
+        return asked;
+    }
+
+    /** Has the entity asked for again by the next one who needs it, whatever was asked for before. */
+    $askAgain(id: EntityId): void {
+        this.#fetching.delete(id);
+        // One that is to be asked for in this tick is not on its way yet
+        if (!this.#loading?.ids.has(id)) {
+            this.#asked.delete(id);
         }
     }
 
-    /** Fetches those of the entities again that are here, at once. */
+    /** Fetches the entities again, at once, but for those that have been asked for since. */
     $refetch(ids: readonly EntityId[]): void {
-        const wanted = [...new Set(ids)].filter(id => this.#entities.get(this.#checked(id))?.$isLoaded && !this.#fetching.has(id)) as IdOf<T>[];
+        const wanted = ids.filter(id => !this.#fetching.has(id) && !this.#loading?.ids.has(id)) as IdOf<T>[];
         if (wanted.length > 0) {
-            this.#get(wanted).catch((error: unknown) => loadFailed(error, `${this.name} ${wanted.join(", ")}`));
+            this.#fetch(wanted).catch((error: unknown) => loadFailed(error, `${this.name} ${wanted.join(", ")}`));
         }
+    }
+
+    /** As {@link #get}, and what is read meanwhile does not ask for the same again. */
+    async #fetch(ids: readonly IdOf<T>[]): Promise<T[]> {
+        const fetching = this.#get(ids);
+        ids.forEach(id => this.#fetching.set(id, fetching));
+        return fetching.finally(() => ids.filter(id => this.#fetching.get(id) === fetching).forEach(id => this.#fetching.delete(id)));
     }
 
     /**
@@ -2333,6 +2538,10 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
                 + "that is the same in the next answer, or do not make a model of it.");
         }
         const entity = id === null || id === undefined ? this.$newEntity() : this.#entity(this.#checked(id));
+        if (this.#missing.size > 0 && this.#missing.delete(entity.$server.id as EntityId)) {
+            // It is there by now, so what is missing of it can be asked for
+            this.#asked.delete(entity.$server.id as EntityId);
+        }
         entity.$apply(object, isWhole || entity.$isTemporary);
         return entity as unknown as T;
     }
@@ -2357,9 +2566,7 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
             throw new Error(`${JSON.stringify(id)} (${typeof id}) is not the id of a ${this.name}, whose ids are `
                 + `${this.#hasTextIds ? "texts" : "numbers"}. What stands in an address is always a text.`);
         }
-        const fetching = this.#get([id]);
-        this.#fetching.set(id, fetching);
-        const [entity] = await fetching.finally(() => this.#fetching.get(id) === fetching && this.#fetching.delete(id));
+        const [entity] = await this.#fetch([id]);
         if (!entity) {
             throw new NotFoundError(`There is no ${this.name} ${id}`);
         }
@@ -2569,7 +2776,7 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
             const list = sent.get(entity)?.[field.name] as EntityObject | EntityObject[] | null | undefined ?? entity.$ownedChildren(field);
             const children = [list].flat().filter(child => sent.has(child));
             const made = children.filter(child => child.$isTemporary);
-            const arrived = target.#madeOf(made, rows.filter(row => !target.#entities.has(row.id)), sent);
+            const arrived = target.#madeOf(made, rows.filter(row => sent.mayHaveMade(target.#entities.get(row.id))), sent);
             const known = new Map(rows.map(row => [row.id, row]));
             children.forEach(child => {
                 const row = child.$isTemporary ? arrived.get(child) : known.get(child.id);
@@ -2581,8 +2788,8 @@ export class ReadOnlyModel<T extends AnyEntity = ReadOnlyEntity> {
     }
 
     /**
-     * Which row was made of which new entity, of the rows that were not known here. The server makes them in the order
-     * they were sent, so that is by rising id. Ids that are texts say nothing of an order, so there it is the order of
+     * Which row was made of which new entity, of the rows that were not known here when it was sent. The server makes them
+     * in the order they were sent, so that is by rising id. Ids that are texts say nothing of an order, so there it is the order of
      * the answer. When there are more rows, somebody else has made some: each entity then has the row with the values
      * that were sent, and of several such the last, as what others made was there before. With fewer rows than entities
      * nothing says which one is missing.

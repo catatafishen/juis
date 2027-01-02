@@ -53,7 +53,7 @@ export interface FieldView<T, V> {
     required?: boolean;
     /**
      * Why a value cannot be saved, as the whole sentence that the user is shown, or undefined when it can. The label is
-     * given for a sentence that names the field. An empty value is not asked about.
+     * given for a sentence that names the field. An empty value is not asked about. It may be asked more than once.
      */
     validate?: (value: NonNullable<V>, label: string) => string | undefined;
     /** A form shows the value without a way to change it. */
@@ -290,7 +290,9 @@ export function problemOf<T extends Entity<EntityId>>(shown: AnyField<T>, entity
     if (value === null || value === undefined || value === "" || (field.many && Array.isArray(value) && value.length === 0)) {
         return view.required ? defaults?.required?.(labelOf(shown)) ?? `${labelOf(shown)} is a required field.` : undefined;
     }
-    return view.validate?.(value as NonNullable<unknown>, labelOf(shown));
+    // The label is not looked for until it is needed: a field that has none may be one that nothing is wrong with
+    const given = value as NonNullable<unknown>;
+    return view.validate?.(given, field.name) && view.validate(given, labelOf(shown));
 }
 
 /** One that is only read is never new. */

@@ -132,6 +132,7 @@ function written(condition: Condition, version: ODataOptions["version"], of: Of)
             return within(condition.field, of, (_path, one) => written(condition.of, version, one));
         case "compare": {
             const {field, operator, value} = condition;
+            refusePicked(field);
             if (value === null && field.manyAt?.at(-1) === field.name) {
                 if (field.manyAt.length > 1) {
                     throw new Error(`Whether there are any ${field.name} cannot be asked through what there are many of`);

@@ -698,6 +698,65 @@ test("a view that is not kept ends with the view around it that is left, also wh
     assert.deepEqual(built, ["front", "news", "news", "news"]);
 });
 
+test("the views that a router has kept end with the router, also when they are in a page that was left", async () => {
+    const ended: string[] = [];
+    const ending = (name: string, ...content: Child[]) => {
+        const made = h("p", name, ...content);
+        made.onDestroy(() => ended.push(name));
+        return {title: name, content: made};
+    };
+    const shown = show(router([
+        route("/", () => view(null, "home")),
+        route("/shop/*", context => ending("shop", router([
+            route("/", () => ending("front")),
+            route("/news", () => ending("news")),
+            route("/offers", () => ending("offers"), {keep: false}),
+        ], context)), {keep: false}),
+        route("/about", () => ending("about")),
+    ], pages));
+    for (const path of ["/about", "/shop", "/shop/news", "/shop/offers", "/"]) {
+        navigate(path);
+        await tick();
+    }
+    assert.deepEqual(ended.toSorted(), ["front", "news", "offers", "shop"]);
+    shown.destroy();
+    assert.deepEqual(ended.toSorted(), ["about", "front", "news", "offers", "shop"]);
+
+    const other = show(router([route("/", () => ending("first"), {keep: false}), route("/next", () => ending("second"), {keep: false})], pages));
+    ended.length = 0;
+    other.destroy();
+    await tick();
+    assert.deepEqual(ended, ["first"]);
+});
+
+test("a view that comes late to a page that has ended ends at once, and follows nothing", async () => {
+    const price = signal(1);
+    let built = 0;
+    show(router([
+        route("/", () => view(null, "home")),
+        route("/shop/:id/*", context => view("shop", router([
+            lazyRoute("/news", async () => ({default: () => {
+                built++;
+                const content = h("p", "news");
+                content.effect(() => price.track());
+                return {title: "news", content};
+            }})),
+        ], context)), {keep: false}),
+    ], pages));
+    // The user leaves before the module is there, while it is being shown, and after that
+    for (const steps of [0, 1, 2, 3, 4, 5, 6]) {
+        navigate(`/shop/${steps}/news`);
+        for (let step = 0; step < steps; step++) {
+            await Promise.resolve();
+        }
+        navigate("/");
+        await tick();
+        // What follows a signal is kept by it, and all of the page with that
+        assert.equal(price.subscribers.size, 0, `after ${steps} steps`);
+    }
+    assert.ok(built > 0);
+});
+
 test("a view that is not kept and comes when the user has gone on is ended, and does not take the place of another", async () => {
     const loads: ((title: string) => void)[] = [];
     const fails: ((error: Error) => void)[] = [];

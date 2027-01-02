@@ -406,7 +406,7 @@ test("a field at a path through many takes one by its place or as the applicatio
     const Team = new Model<Team>("Team", "teams", {members: {to: "Member", many: true}});
     // Until the application says what it means
     assert.equal(Team.findField("members._Ada.role"), undefined);
-    pickInPaths(name => name.startsWith("_") ? many => many.find(one => (one as Member).name === name.slice(1)) : undefined);
+    pickInPaths(name => name.startsWith("_") ? many => many.find(one => one.name === name.slice(1)) : undefined);
     const first = Team.findField("members.0")!;
     const named = Team.findField("members._Ada.role")!;
     const names = Team.findField("members.name")!;

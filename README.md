@@ -334,8 +334,9 @@ async function billed(contact: Contact): Promise<void> {
   were asked for. A second `save()` while the first is on its way sends what was changed in the meantime, and a
   new entity is not created twice.
 - An entity that was deleted here, or that the server no longer had when it was asked for it, has `isDeleted`, which a view
-  can follow. It is not saved again: `save()` fails. A new entity that was never saved is dropped by
-  not saving it, and `delete()` on it fails, as the server has nothing to delete.
+  can follow. `save()` fails for one that was deleted here. One that the server did not have may be there again, as for a
+  user who is back in the group, so a save of it is sent and the server answers it. A new entity that was never saved is
+  dropped by not saving it, and `delete()` on it fails, as the server has nothing to delete.
 - `save()` gives a promise that fails when the server refuses. The caller handles it, or hands the save to an
   `Action`.
 
@@ -412,6 +413,9 @@ h("button", {type: "button", disabled: () => pay.busy.value, onclick: () => pay.
   and removed](#a-change-of-a-list) in the list here, and the server leaves the rest. A line that somebody else added is
   shown here when the list is fetched, also among changes that are not saved. One that somebody else removed is gone here
   too, with what was changed in it.
+- **What was not here when it was set is not taken for empty.** A list that was set without having been read is fetched
+  before it is saved, as the save says what is no longer in it. Of a merged JSON field the keys that it was set to are
+  saved, and those that were not here stay.
 - **In the same field the last save wins**, and nobody is told. So it is with the order of a list when both have moved
   something in it.
 
@@ -643,7 +647,8 @@ connect(adapter); // once, before anything is shown
 - **`absentFields`** says what it means that a row lacks a field: `"empty"` if the server leaves out what has no value, or
   `"unsent"` if it writes null for that. There is no default, as the wrong one shows values that are gone. With
   `"unsent"`, a list may leave out what only the page of an entity shows: JuiS asks `get` for it when it is read. So `get`
-  gives all that the server has.
+  gives all that the server has. What is missing of something that an entity owns is got with the entity, so the server needs
+  no address for it.
 - **`await whole()`** gives all of the entity with this save in it, and all that it owns in full, for a server that
   replaces: a `PUT`, or a [list in a JSON Merge Patch](#a-change-of-a-list). What is not here of it is fetched first.
 - **What ends in a `?` is for writing.** An application that only reads leaves it out.
@@ -752,10 +757,16 @@ there to be read by who writes the real one, in any language.
   that what is between the browser and the server lets it through, or send a `POST` to an address of its own there.
 - **A list that is as it was is not sent again.** The server gives each answer an `ETag`, and answers `304` when nothing is
   another. The adapter keeps the last lists in memory. Nothing is written to the disk of the user: `Cache-Control` is
-  `no-store`.
+  `no-store`. A server that makes the tag of something else than the answer, as the number of the last change, has to have
+  the user in it too, or the next one who signs in may be told that the list of the one before is theirs.
 - **A list leaves out long fields**, and a page that shows one of them has it fetched, for many rows in one request.
-- **The server checks all that comes in** against the columns that it has declared, also in a filter and in what a user
-  sets, and limits how much one request can ask for.
+- **The server checks all that comes in** against the columns that it has declared: the names, the kinds of the values, and
+  whether what is referred to is there, also in a filter. Only what is declared goes out. A column of the kind `file` is the
+  only one that a file can be sent to.
+- **One request can ask for so much and no more**: there is a limit to its content, to how deep its JSON goes, to the
+  conditions and values of a filter, and to the rows that are gone through for it.
+- **Nothing is waited for between reading a row and writing it**, or what somebody else saves meanwhile would be lost. With a
+  database both are in one transaction, which has the row locked.
 - **The form of another site cannot write**, as the content has to be `application/json`, which a browser lets no form send.
 - **An error** is a problem as [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) has it, and its `detail` is the message
   of the error here. Only what reads is tried again when the network fails.

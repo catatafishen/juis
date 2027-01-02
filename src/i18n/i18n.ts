@@ -6,8 +6,6 @@ import {misuse, signal} from "../core/signals.ts";
  */
 export const language = signal(globalThis.navigator?.languages?.find(isLanguage) ?? "en");
 
-const checkedTags = new Set<string>();
-
 /** Some browsers name one that is none, as `en-US@posix` where the system has no language. */
 function isLanguage(tag: string): boolean {
     try {
@@ -17,16 +15,23 @@ function isLanguage(tag: string): boolean {
     }
 }
 
-/** Fails for a language that is written in another way, as `sv_FI`, which would never be found. */
+const canonical = new Map<string, string>();
+
+/**
+ * The language with its capitals in the usual places, as `sv-FI` for `sv-fi`. Fails for one that is written in another way,
+ * as `sv_FI`, which would never be found.
+ */
 export function checkLanguage(tag: string): string {
-    if (!checkedTags.has(tag)) {
+    let checked = canonical.get(tag);
+    if (checked === undefined) {
         if (!isLanguage(tag)) {
             throw new Error(`"${tag}" is not how a language is written. It is its code, and then that of the country if it matters: `
                 + `"sv" or "sv-FI"${tag.includes("_") ? `, so "${tag.replaceAll("_", "-")}"` : ""}`);
         }
-        checkedTags.add(tag);
+        checked = Intl.getCanonicalLocales(tag)[0]!;
+        canonical.set(tag, checked);
     }
-    return tag;
+    return checked;
 }
 
 interface Phrases {
@@ -86,7 +91,7 @@ const PIPES: Record<string, (value: unknown, values: Values) => string> = {
 };
 
 /** The language of a tag such as `sv-FI`. It may have three letters, as `fil-PH`, which is not `fi-FI`. */
-const withoutCountry = (tag: string): string => tag.split("-", 1)[0]!.toLowerCase();
+const withoutCountry = (tag: string): string => checkLanguage(tag).split("-", 1)[0]!;
 
 /** The entry for a language that none is for: the English one, or else the first. */
 const fallback = <T>(lexicons: Record<string, T>): T =>
@@ -100,7 +105,8 @@ export function inLanguage<T>(lexicons: Record<string, T>): T {
     const wanted = checkLanguage(language.value);
     const parts = wanted.split("-");
     for (let length = parts.length; length > 0; length--) {
-        const entry = lexicons[parts.slice(0, length).join("-")];
+        const tag = parts.slice(0, length).join("-");
+        const entry = lexicons[tag] ?? lexicons[Object.keys(lexicons).find(one => checkLanguage(one) === tag) ?? tag];
         if (entry !== undefined && entry !== null) {
             return entry;
         }

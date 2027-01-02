@@ -44,6 +44,14 @@ test("a language that is written in another way is an error that says how it is 
     language.value = "en";
 });
 
+test("a language is the same one in whatever capitals it is written", () => {
+    for (const [wanted, tag, other] of [["sv-fi", "sv-FI", "sv"], ["sv-FI", "sv-fi", "sv"], ["SV-FI", "sv", "sv-SE"], ["ZH-HANT-TW", "zh-Hant", "zh"]] as const) {
+        language.value = wanted;
+        assert.equal(lexicon({en: {hello: "Hello"}, [other]: {hello: "other"}, [tag]: {hello: "here"}})("hello"), "here", `${wanted} of ${tag}`);
+    }
+    language.value = "en";
+});
+
 test("a language of the browser that is none, as where the system has no language, is passed over", async () => {
     const before = Object.getOwnPropertyDescriptor(globalThis, "navigator")!;
     const languageWith = async (...languages: string[]): Promise<string> => {

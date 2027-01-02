@@ -96,6 +96,22 @@ test("conditions are written as OData has them", () => {
     assert.equal(written(notNull(items)), "items/any()");
 });
 
+test("whether there are any is asked through a reference too, and not of one that is picked out of many", () => {
+    interface Firm extends Entity {
+        bills: Bill[];
+    }
+
+    interface Order extends Entity {
+        firm: Ref<Firm> | null;
+    }
+
+    new Model<Firm>("Firm", "Firms", {bills: {to: "Bill", many: true}});
+    const Order = new Model<Order>("Order", "Orders", {firm: {to: "Firm"}});
+    assert.equal(filterOf(any(Order.fieldAt("firm.bills"), eq(Bill.fields.paid, true)).condition!, "4.01"), "firm/bills/any(x0:x0/paid eq true)");
+    const tags = {name: "items.0.tags", kind: "relation", manyAt: ["items.0.tags"], pickedAt: ["items.0"]} as const;
+    assert.throws(() => filterOf({kind: "compare", field: tags, operator: "=", value: null}, "4.01"), /no way to ask for items\.0\.tags, which is about one of many/);
+});
+
 test("a list asks for what it refers to, and takes in the ids, what is owned, and nothing of what OData tells", async () => {
     answers = [{
         "@context": "x", "@count": 41, "value": [{
