@@ -44,6 +44,8 @@ const ATTEMPTS = 3;
 const RETRY_DELAY_MS = 1000;
 /** How many lists are remembered, to be told that they are as they were. */
 const REMEMBERED = 50;
+/** How many ids the server takes at once. */
+const MOST_IDS = 1000;
 const JSON_TYPE = "application/json";
 
 const isMissing = (response: Response) => response.status === 404 || response.status === 410;
@@ -53,7 +55,7 @@ const whenOnline = () => globalThis.navigator?.onLine === false
 
 async function checked(response: Response): Promise<Response> {
     if (!response.ok) {
-        throw new ApiError(response.status, await response.json().catch(() => ({})) as Partial<Problem>);
+        throw new ApiError(response.status, await response.json().catch(() => null) as Partial<Problem> | null ?? {});
     }
     return response;
 }
@@ -102,7 +104,7 @@ const rowsOf = (
 
 /** The adapter for a server that speaks as `protocol.ts` has it: `connect(rest())`. */
 export function rest({url = "/api", headers}: RestOptions = {}): RestServer {
-    const lists = new Map<string, { readonly etag: string; readonly result: ListResult }>();
+    const lists = new Map<string, { readonly etag: string; readonly text: string }>();
     const addressOf = (model: ModelInfo, id: EntityId) => `${model.path}/${encodeURIComponent(id)}`;
 
     /** Only what reads is tried again: the server may have done a write whose answer was lost. */
@@ -131,12 +133,12 @@ export function rest({url = "/api", headers}: RestOptions = {}): RestServer {
         const response = await sendQuery(path, query, {Accept: JSON_TYPE, ...known && {"If-None-Match": known.etag}});
         let answer = known;
         if (response.status !== 304) {
-            const result = await (await checked(response)).json() as ListResult;
+            const text = await (await checked(response)).text();
             const etag = response.headers.get("ETag");
             if (!etag) {
-                return result;
+                return JSON.parse(text) as ListResult;
             }
-            answer = {etag, result};
+            answer = {etag, text};
         }
         // The last one that was used goes last, and the first one goes when there are too many
         lists.delete(key);
@@ -144,7 +146,8 @@ export function rest({url = "/api", headers}: RestOptions = {}): RestServer {
         if (lists.size > REMEMBERED) {
             lists.delete(lists.keys().next().value!);
         }
-        return answer!.result;
+        // Read anew each time, as a page may have changed the JSON that it was given the last time
+        return JSON.parse(answer!.text) as ListResult;
     }
 
     /** Something between that does not let QUERY through has to be told to, or the server takes such a one as a POST. */
@@ -174,8 +177,10 @@ export function rest({url = "/api", headers}: RestOptions = {}): RestServer {
 
         async get(model, ids) {
             if (ids.length > 1) {
-                // Those that one page refers to, in one request
-                return (await ask(model.path, {where: ["in", "id", [...ids]], limit: ids.length, whole: true})).rows;
+                // Those that one page refers to, in one request, or as few as the server takes them in
+                const parts = Array.from({length: Math.ceil(ids.length / MOST_IDS)}, (_, index) => ids.slice(index * MOST_IDS, (index + 1) * MOST_IDS));
+                const answers = await Promise.all(parts.map(part => ask(model.path, {where: ["in", "id", part], limit: part.length, whole: true})));
+                return answers.flatMap(({rows}) => rows);
             }
             const response = await send("GET", addressOf(model, ids[0]!));
             return isMissing(response) ? [] : [await rowOf(await checked(response))];

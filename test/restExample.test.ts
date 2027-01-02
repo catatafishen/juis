@@ -5,7 +5,7 @@ import {headerOf, queryOf} from "../examples/rest/protocol.ts";
 import {serve, type Table} from "../examples/rest/server.ts";
 import {
     any, asc, connect, contains, countDistinct, desc, type Entity, eq, every, type Filter, Filter as Filters, ge, gt, idIn, inMonth, isIn, isNull,
-    type Json, lt, Model, ne, NotFoundError, notNull, onDay, type Ref, type Row, some, sum,
+    type Json, type JsonObject, lt, Model, ne, NotFoundError, notNull, onDay, type Ref, type Row, some, sum,
 } from "../src/data.ts";
 
 /** The adapter and the server of `examples/rest`, one against the other. */
@@ -46,11 +46,16 @@ const tables = {
     bills: {
         columns: {
             number: "number", date: "date", sentAt: "timestamp", paid: "boolean", note: "string", customer: {to: "customers"},
-            items: {to: "items", many: true, owned: true}, settings: "json", scan: "string",
+            items: {to: "items", many: true, owned: true}, settings: "json", scan: "file",
         },
         readOnly: ["sentAt"],
         long: ["note"],
-        actions: {send: (row: Row, {to}) => ({...row, sentAt: "2026-12-31T10:00:00.000Z", note: `sent to ${String(to)}`})},
+        actions: {
+            send: (row: Row, {to}) => ({...row, sentAt: "2026-12-31T10:00:00.000Z", note: `sent to ${String(to)}`}),
+            fail: () => {
+                throw new Error("the password of the database is 1234");
+            },
+        },
         rows: new Map(),
     },
 } satisfies Record<string, Table>;
@@ -94,6 +99,15 @@ beforeEach(() => {
     exchanges = [];
     failing = 0;
 });
+
+/** What the server answers to a request that is not of the adapter: the status, and what it says of the problem if there is one. */
+const ask = async (method: string, path: string, headers: Record<string, string> = {}, body?: BodyInit) => {
+    const response = await server(new Request(`https://example.org/api/${path}`, {method, headers, body: body ?? null, duplex: "half"} as RequestInit));
+    return [response.status, (await response.json().catch(() => ({})) as { detail?: string }).detail];
+};
+const list = (query: unknown) => ask("GET", "bills", {"List-Query": JSON.stringify(JSON.stringify(query))});
+const json = {"Content-Type": "application/json"};
+const patch = (values: unknown) => ask("PATCH", "bills/11", json, JSON.stringify(values));
 
 test("every condition is understood as JuiS means it", async () => {
     const {id, number, date, sentAt, paid, note, customer, items} = Bill.fields;
@@ -235,12 +249,6 @@ test("a server says what was wrong as a problem, and its words are those of the 
     assert.deepEqual(await refused(one.save()), [422, "number cannot be set"]);
     one.revert();
     tables.bills.readOnly = ["sentAt"];
-    const ask = async (method: string, path: string, headers: Record<string, string> = {}, body?: string) => {
-        const response = await server(new Request(`https://example.org/api/${path}`, {method, headers, body: body ?? null}));
-        return [response.status, (await response.json() as { detail: string }).detail];
-    };
-    const list = (query: unknown) => ask("GET", "bills", {"List-Query": JSON.stringify(JSON.stringify(query))});
-    const json = {"Content-Type": "application/json"};
     assert.deepEqual(await list({where: ["=", "password", "a"]}), [400, "There is no field password"]);
     assert.deepEqual(await list({sort: ["customer.constructor"]}), [400, "There is no field customer.constructor"]);
     assert.deepEqual(await list({sort: ["number.x"]}), [400, "number.x goes through what is no reference"]);
@@ -248,7 +256,10 @@ test("a server says what was wrong as a problem, and its words are those of the 
     assert.deepEqual(await list({where: ["=", "number", {field: "password"}]}), [400, "There is no field password"]);
     assert.deepEqual(await list({limit: "all"}), [400, "limit is a number of rows"]);
     assert.deepEqual(await list({everything: true}), [400, "There is no everything in a query"]);
-    assert.deepEqual(await list({where: Array.from({length: 300}).reduce<unknown>(where => ["and", where], ["=", "id", 1])}), [400, "There may be 200 conditions"]);
+    assert.deepEqual(await list({where: ["and", ...Array.from({length: 300}, () => ["=", "id", 1])]}), [400, "There may be 200 conditions"]);
+    assert.deepEqual(await list({where: ["<", "number", null]}), [400, "Nothing is less or more than no value"]);
+    assert.deepEqual(await list({where: ["contains", "note", 5]}), [400, '"contains" takes a text']);
+    assert.deepEqual(await list({where: ["month", "date", "1"]}), [400, '"month" takes its number']);
     assert.deepEqual(await ask("GET", "bills", {"List-Query": "{}"}), [400, "The header List-Query is not JSON in a String of RFC 9651"]);
     // What the form of another site can send
     assert.equal((await ask("POST", "bills/11/send", {"Content-Type": "text/plain"}, "{}"))[0], 415);
@@ -257,13 +268,119 @@ test("a server says what was wrong as a problem, and its words are those of the 
     assert.deepEqual(await ask("PATCH", "bills/11", json, "{"), [400, "The content is not JSON"]);
     assert.equal((await ask("DELETE", "bills"))[0], 405);
     assert.equal((await ask("GET", "constructor"))[0], 404);
+    assert.deepEqual(await ask("GET", "bills/%"), [400, "That is no address"]);
     const {error} = console;
     console.error = () => undefined;
     try {
         // Nothing of the inside is told
-        assert.deepEqual(await ask("PATCH", "bills/11", json, '{"items":{"added":5}}'), [500, "Something went wrong. It is in the log of the server."]);
+        assert.deepEqual(await ask("POST", "bills/11/fail", json, "{}"), [500, "Something went wrong. It is in the log of the server."]);
     } finally {
         console.error = error;
+    }
+});
+
+test("a row has only what its columns can have, and what it refers to is there", async () => {
+    const before = structuredClone(tables.bills.rows.get(11));
+    const refused: [JsonObject, string][] = [
+        [{number: "5"}, "number is not a number"],
+        [{paid: 1}, "paid is not a boolean"],
+        [{date: "2026-02-30"}, "date is not a date"],
+        [{note: {}}, "note is not a string"],
+        [{scan: "https://example.com/a.js"}, "scan is not a file"],
+        [{customer: 99}, "customer refers to what is not there in customers"],
+        [{customer: {name: "New"}}, "customer refers to what is not there in customers"],
+        [{items: [{text: "Tea"}]}, "items does not say what was done to a list"],
+        [{items: {added: 5}}, "items does not say what was done to a list"],
+        [{items: {added: [5], changed: [], removed: []}}, "items has in it what is no object"],
+        [{items: {added: [], changed: [{id: 101, price: "2"}], removed: []}}, "price is not a number"],
+    ];
+    for (const [values, detail] of refused) {
+        assert.deepEqual(await patch(values), [422, detail], JSON.stringify(values));
+    }
+    assert.deepEqual(tables.bills.rows.get(11), before);
+    assert.equal((await ask("POST", "bills", json, '{"items":5}'))[1], "items is not a list");
+    // A file goes to a field of files, and nowhere else
+    assert.equal((await ask("PUT", "bills/11/note", {}, "x"))[0], 404);
+    assert.equal((await ask("PUT", "bills/11/constructor", {}, "x"))[0], 404);
+    assert.equal((await ask("DELETE", "bills/11/scan"))[0], 405);
+});
+
+test("what a table has beside its columns is told to nobody, and is there after a change all the same", async () => {
+    bill(20, {secret: "x", items: [{id: 201, text: "Tea", price: 1, due: null, cost: 0.1}]});
+    const get = async (path: string) => JSON.stringify(await (await server(new Request(`https://example.org/api/${path}`))).json());
+    assert.doesNotMatch(await get("bills/20") + await get("bills"), /secret|cost/);
+    assert.deepEqual(await list({where: ["=", "secret", "x"]}), [400, "There is no field secret"]);
+    assert.deepEqual(await list({where: ["=", "items.cost", 0.1]}), [400, "There is no field items.cost"]);
+    await ask("PATCH", "bills/20", json, '{"items":{"added":[],"changed":[{"id":201,"price":2}],"removed":[]}}');
+    const row = tables.bills.rows.get(20) as Row & { items: Row[] };
+    assert.deepEqual([row.secret, row.items], ["x", [{id: 201, text: "Tea", price: 2, due: null, cost: 0.1}]]);
+});
+
+test("what comes slowly does not write over what somebody else saved meanwhile", async () => {
+    let end = () => {};
+    const slow = new ReadableStream<Uint8Array>({
+        start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"note":'));
+            end = () => {
+                controller.enqueue(new TextEncoder().encode('"slow"}'));
+                controller.close();
+            };
+        },
+    });
+    const saving = ask("PATCH", "bills/11", json, slow);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal((await patch({number: 99}))[0], 200);
+    end();
+    assert.equal((await saving)[0], 200);
+    const {number, note} = tables.bills.rows.get(11) as Row;
+    assert.deepEqual([number, note], [99, "slow"]);
+});
+
+test("one request can ask for so much and no more", async () => {
+    const nested = Array.from({length: 40}).reduce<unknown>(where => ["and", where], ["=", "id", 1]);
+    assert.deepEqual(await list({where: nested}), [400, "JSON may go 32 levels deep"]);
+    assert.deepEqual(await patch({settings: nested}), [400, "JSON may go 32 levels deep"]);
+    assert.deepEqual(await list({sort: [Array.from({length: 6}, () => "customer").join(".")]}), [400, "A path has up to 5 names"]);
+    const many = Array.from({length: 600}, (_, index) => index);
+    const query = JSON.stringify({where: ["or", ["in", "id", many], ["in", "number", many]]});
+    assert.deepEqual(await ask("QUERY", "bills", json, query), [400, '"in" takes up to 1000 values']);
+    assert.deepEqual(await patch({note: "x".repeat(1_000_000)}), [413, "The content may have 1000000 bytes"]);
+    assert.equal((await ask("PUT", "bills/11/scan", {}, new Uint8Array(20_000_001)))[0], 413);
+    // The work is counted, and not only what is asked: the same query goes through as many items as the bills have
+    const itemsOf = (from: number, count: number) => Array.from({length: count}, (_, index) => ({id: from + index, text: "a", price: index, due: null}));
+    const work = {where: ["or", ...Array.from({length: 90}, () => ["any", "items", ["=", "price", -1]])]};
+    bill(30, {items: itemsOf(1000, 2000)});
+    assert.equal((await list(work))[0], 200);
+    bill(31, {items: itemsOf(5000, 8000)});
+    assert.match(String((await list(work))[1]), /more than this server looks through/);
+});
+
+test("a list is known by its tag also where that was made a weak one on the way, or is one of several", async () => {
+    const answer = (tag?: string) => server(new Request("https://example.org/api/bills", {headers: tag ? {"If-None-Match": tag} : {}}));
+    const tag = (await answer()).headers.get("ETag")!;
+    assert.deepEqual(await Promise.all([tag, `W/${tag}`, `"other", ${tag}`, '"other"'].map(async one => (await answer(one)).status)), [304, 304, 304, 200]);
+});
+
+test("more entities than one list gives are fetched in parts", async () => {
+    Array.from({length: 1100}, (_, index) => tables.customers.rows.set(1000 + index, {id: 1000 + index, name: `Customer ${index}`}));
+    const ids = [...tables.customers.rows.keys()] as number[];
+    const customers = await adapter.get(Customer as never, ids);
+    assert.deepEqual(customers.map(one => one.id).toSorted((a, b) => Number(a) - Number(b)), ids);
+    assert.equal(exchanges.length, 2);
+});
+
+test("what a page does to the JSON of a row is not in the list that is as it was", async () => {
+    bill(11, {settings: {mail: {to: "a"}}});
+    const first = async () => (await Bill.list({orderBy: [asc(Bill.fields.id)]})).rows[0]!;
+    ((await first()).settings as { mail: { to: string } }).mail.to = "changed in place";
+    assert.deepEqual((await first()).settings, {mail: {to: "a"}});
+    assert.deepEqual(lines(), ["GET /api/bills 200", "GET /api/bills 304"]);
+});
+
+test("an error that says nothing, as of something on the way to the server, is an error of its status", async () => {
+    for (const content of ["null", "<h1>Bad gateway</h1>", "[]", ""]) {
+        server = async () => new Response(content, {status: 502});
+        await assert.rejects(send(Bill.ingest({id: 11}), {to: ""}), (error: ApiError) => error instanceof ApiError && error.status === 502, content);
     }
 });
 
@@ -297,7 +414,7 @@ test("the rows of a list come as a file too", async () => {
     const file = await adapter.fileOf(Bill, columns as never, {orderBy: [asc(Bill.fields.id)]});
     assert.equal(await file.text(), [
         "number,note,customer.name,items.text",
-        '11,"It\'s ""here""\\",Ada,Coffee Cake',
+        '11,"It\'s ""here""\\",Ada,"Coffee, Cake"',
         "12,,Åke Ölund 🙂,Coffee",
         ",'=1+1,,Tea", "",
     ].join("\r\n"));
